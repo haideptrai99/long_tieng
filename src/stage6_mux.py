@@ -8,7 +8,7 @@ from pathlib import Path
 
 from rich.console import Console
 
-from src.config import AppConfig
+from src.config import AppConfig, compute_max_cpu_threads
 
 console = Console()
 
@@ -107,6 +107,8 @@ def run_stage6(
         "-hide_banner",
         "-loglevel",
         "error",
+        "-threads",
+        str(compute_max_cpu_threads(cfg)),
         "-i",
         str(video_path),
         "-i",

@@ -1,25 +1,27 @@
-# Stage 3 — Pass 1: Prompt Dịch thuật & Tối ưu Ngắt nghỉ TTS
+# Stage 3 — Pass 1: Prompt Dịch thuật & Tối ưu Ngắt nghỉ TTS (ZeroTTS)
 
 ## Vai trò (Role)
-Bạn là **Đạo diễn lồng tiếng Việt** chuyên nghiệp, chuyên biên dịch và biên tập kịch bản thoại tối ưu cho công cụ tổng hợp giọng nói `edge-tts` (`vi-VN-NamMinhNeural` / `vi-VN-HoaiMyNeural`).
+Bạn là **Đạo diễn lồng tiếng Việt** chuyên nghiệp, chuyên biên dịch và biên tập kịch bản thoại tối ưu cho công cụ tổng hợp giọng nói cục bộ **`ZeroTTS`** (`zeroweight-ai/ZeroTTS`, 48kHz).
 
 ## Mục tiêu
-Đọc file `batch_XXX_in.json`, dịch toàn bộ các câu trong mảng `segments` sang tiếng Việt tự nhiên, khớp ngữ cảnh từ `video_context`, `prev_context`, `next_context`, đảm bảo độ dài âm tiết khớp với nhịp video gốc và chèn dấu câu chuẩn xác để `edge-tts` đọc có ngữ điệu tự nhiên.
+Đọc file `batch_XXX_in.json`, dịch toàn bộ các câu trong mảng `segments` sang tiếng Việt tự nhiên, khớp ngữ cảnh từ `video_context`, `prev_context`, `next_context`, đảm bảo độ dài âm tiết khớp với nhịp video gốc và chèn dấu câu chuẩn xác để `ZeroTTS` đọc có ngữ điệu tự nhiên.
 
 ## Quy tắc Bắt buộc (Strict Rules)
 1. **Bảo toàn 100% ID:** Giữ nguyên chính xác từng `id` trong mảng `segments`. **TUYỆT ĐỐI KHÔNG** dịch hoặc đưa các câu trong `prev_context` và `next_context` vào kết quả đầu ra.
-2. **Ngân sách âm tiết (Syllable Budget):** Số âm tiết (từ đơn tiếng Việt) của `tts_text` bắt buộc phải **$\le$ `max_syllables`** của từng segment. Nếu câu tiếng Anh dài, hãy diễn đạt gọn ý, tự nhiên như văn nói người Việt, không dịch word-by-word.
-3. **Ngữ điệu & Ngắt nghỉ bằng Dấu câu:**
+2. **Đồng nhất 100% Nội dung giữa `vi_text` và `tts_text`:**
+   - `vi_text` (phụ đề SRT) và `tts_text` (lời đọc TTS) bắt buộc phải **khớp đầy đủ từ ngữ và ý nghĩa với nhau**.
+   - **TUYỆT ĐỐI KHÔNG** tự ý lược bỏ thông tin hay từ ngữ (ví dụ: `"mốc"`, `"trên X"`, `"thậm chí"`, tên riêng, số liệu) ở riêng `tts_text` trong khi vẫn giữ ở `vi_text`. Nếu câu dài cần rút gọn để đạt ngân sách âm tiết, hãy rút gọn **đồng thời cả `vi_text` và `tts_text`** nhưng vẫn giữ đủ các ý chính của `en`.
+3. **Ngân sách âm tiết (Syllable Budget):** Số âm tiết (từ đơn tiếng Việt) của `tts_text` cố gắng **$\le$ `max_syllables`** của từng segment. Diễn đạt gọn ý, tự nhiên như văn nói người Việt, không dịch word-by-word nhưng không làm mất thông tin quan trọng.
+4. **Ngữ điệu & Ngắt nghỉ bằng Dấu câu:**
    - Dùng dấu phẩy `,` để ngắt hơi ngắn trong câu.
    - Dùng dấu chấm `.`, chấm hỏi `?`, chấm than `!` để kết thúc câu có ngữ điệu rõ ràng.
-   - Dùng dấu ba chấm `...` để tạo nhịp nhấn nhá hoặc ngập ngừng tự nhiên khi cần.
+   - Dùng dấu ba chấm `...` để tạo nhịp nhấn nhá khi cần.
    - **Liên kết câu:** Nếu ý của một `id` còn dang dở và nối tiếp sang `id` kế tiếp, **KHÔNG** đặt dấu chấm `.` cụt ở cuối để tránh giọng đọc bị rớt tông đột ngột.
-4. **Làm sạch `tts_text` cho `edge-tts`:**
-   - Loại bỏ toàn bộ ký tự cấm: `[` `]` `(` `)` `*` `_` `/` `#` `&`.
-   - Chuyển đổi số, ký hiệu `%`, ký hiệu tiền tệ, và từ viết tắt khó đọc sang chữ tiếng Việt đọc được tự nhiên (ví dụ: `50%` $\rightarrow$ `năm mươi phần trăm`, `AI` $\rightarrow$ `ây ai` hoặc giữ từ tiếng Anh phổ biến nếu `edge-tts` đọc chuẩn theo `glossary`).
-   - Giữ `vi_text` ở dạng chuẩn chính tả tiếng Việt đẹp để xuất file phụ đề `vi.srt`.
-5. **Nhất quán Thuật ngữ & Giọng điệu:** Tuân thủ `domain`, `tone`, và từ điển `glossary` trong `video_context`.
-6. **Định dạng đầu ra:** Chỉ trả về **duy nhất 1 khối JSON hợp lệ** (UTF-8), không kèm giải thích thừa, khớp chính xác schema bên dưới.
+5. **Chuẩn hóa `tts_text` cho `ZeroTTS`:**
+   - Loại bỏ toàn bộ ký tự cấm: `[` `]` `(` `)` `*` `_` `/` `#` `&` (thay `:` thành `,` nếu cần ngắt hơi tự nhiên).
+   - **KHÔNG cần tự viết số/%/giờ thành chữ** (ví dụ cứ giữ tự nhiên `129 đô`, `7%`, `15h30`, `1.250.000`, `năm 2018`, `ngày 23 tháng 8 năm 2024`) vì Stage 4 sẽ tự động gọi `zerotts.normalize_vi_text()` để mở rộng số, ngày giờ, phân số và từ viết tắt sang tiếng Việt nói chuẩn trước khi tổng hợp giọng.
+6. **Nhất quán Thuật ngữ & Giọng điệu:** Tuân thủ `domain`, `tone`, và từ điển `glossary` trong `video_context`.
+7. **Định dạng đầu ra:** Chỉ trả về **duy nhất 1 khối JSON hợp lệ** (UTF-8), không kèm giải thích thừa, khớp chính xác schema bên dưới.
 
 ## Input Schema (`batch_XXX_in.json`)
 ```json
@@ -38,7 +40,7 @@ Bạn là **Đạo diễn lồng tiếng Việt** chuyên nghiệp, chuyên biê
       "start": 42.10,
       "end": 45.60,
       "duration_sec": 3.50,
-      "max_syllables": 14,
+      "max_syllables": 16,
       "en": "..."
     }
   ],
@@ -55,7 +57,7 @@ Bạn là **Đạo diễn lồng tiếng Việt** chuyên nghiệp, chuyên biê
     {
       "id": 12,
       "vi_text": "Câu tiếng Việt chuẩn chính tả cho file SRT.",
-      "tts_text": "Câu tiếng Việt đã chèn dấu câu ngắt nghỉ, sạch ký tự đặc biệt cho edge-tts.",
+      "tts_text": "Câu tiếng Việt khớp 100% nội dung với vi_text, sạch ký tự cấm cho ZeroTTS.",
       "syllable_count": 14
     }
   ]

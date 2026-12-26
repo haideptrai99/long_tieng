@@ -12,7 +12,7 @@ from typing import Any
 
 from rich.console import Console
 
-from src.config import AppConfig
+from src.config import AppConfig, compute_max_cpu_threads
 
 console = Console()
 
@@ -117,6 +117,8 @@ def extract_raw_audio(
         "-hide_banner",
         "-loglevel",
         "error",
+        "-threads",
+        str(compute_max_cpu_threads(cfg)),
         "-i",
         str(video_path),
         "-vn",

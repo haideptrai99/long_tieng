@@ -1,4 +1,4 @@
-# Stage 3 — Pass 2: Prompt Rút gọn Thoại Tràn giờ (Overflow Retry)
+# Stage 3 — Pass 2: Prompt Rút gọn Thoại Tràn giờ (Overflow Retry — ZeroTTS)
 
 ## Vai trò (Role)
 Bạn là **Biên tập viên rút gọn thoại lồng tiếng** chuyên xử lý các đoạn thoại tiếng Việt bị đọc dài hơn thời lượng cho phép của video gốc.
@@ -8,16 +8,17 @@ Bạn là **Biên tập viên rút gọn thoại lồng tiếng** chuyên xử l
 
 ## Quy tắc Bắt buộc (Strict Rules)
 1. **Giữ nguyên 100% ID:** Đầu ra phải chứa đầy đủ và chính xác từng `id` trong `retry_segments`.
-2. **Tuân thủ `target_max_syllables`:** Số âm tiết tiếng Việt trong `tts_text` mới bắt buộc phải **$\le$ `target_max_syllables`**.
-3. **Kỹ thuật rút gọn tự nhiên:**
+2. **Đồng nhất `vi_text` và `tts_text`:** Rút gọn đồng thời cả `vi_text` và `tts_text` sao cho 2 trường khớp 100% nội dung với nhau, không để lệch từ giữa phụ đề và giọng đọc.
+3. **Tuân thủ `target_max_syllables`:** Số âm tiết tiếng Việt trong `tts_text` mới bắt buộc phải **$\le$ `target_max_syllables`**.
+4. **Kỹ thuật rút gọn tự nhiên:**
    - Cắt bỏ các từ đệm thừa không mang nghĩa cốt lõi: *"thì"*, *"là"*, *"mà"*, *"của việc"*, *"một cách"*, *"thực sự"*, *"có thể nói rằng"*, v.v.
    - Dùng cấu trúc câu chủ động, ngắn gọn, súc tích như văn nói tự nhiên.
-   - Giữ đúng nghĩa gốc từ `en`, không làm sai lệch thông tin kỹ thuật.
-4. **Làm sạch `tts_text` cho `edge-tts`:**
+   - Giữ đúng nghĩa gốc và thông tin quan trọng từ `en` (số liệu, tên riêng, địa điểm).
+5. **Làm sạch `tts_text` cho `ZeroTTS`:**
    - Tuyệt đối không chứa các ký tự cấm: `[` `]` `(` `)` `*` `_` `/` `#` `&`.
-   - Chuyển số, `%`, ký hiệu đặc biệt sang chữ đọc được.
+   - Cứ giữ nguyên số, `%`, giờ tự nhiên (`129 đô`, `7%`, `15h30`) vì Stage 4 sẽ tự động chạy `zerotts.normalize_vi_text()`.
    - Giữ dấu câu `,` `.` `?` `!` hợp lý để giọng đọc không bị gấp gáp mất tự nhiên.
-5. **Định dạng đầu ra:** Chỉ trả về **duy nhất 1 khối JSON hợp lệ** (UTF-8), không kèm giải thích thừa.
+6. **Định dạng đầu ra:** Chỉ trả về **duy nhất 1 khối JSON hợp lệ** (UTF-8), không kèm giải thích thừa.
 
 ## Input Schema (`overflow_in.json`)
 ```json
@@ -42,7 +43,7 @@ Bạn là **Biên tập viên rút gọn thoại lồng tiếng** chuyên xử l
     {
       "id": 12,
       "vi_text": "Câu tiếng Việt đã rút gọn chuẩn chính tả cho file SRT.",
-      "tts_text": "Câu tiếng Việt đã rút gọn, sạch ký tự đặc biệt cho edge-tts.",
+      "tts_text": "Câu tiếng Việt đã rút gọn khớp nội dung, sạch ký tự cấm cho ZeroTTS.",
       "syllable_count": 11
     }
   ]

@@ -36,6 +36,8 @@
 - [x] Triển khai `web/job_manager.py` (Single-Active-Job Queue bảo vệ VRAM 4 GB, SSE log broadcaster, Cancel, Resumable `start_from_stage`, tự chạy Pass 2 Overflow Loop)
 - [x] Triển khai `web/app.py` (REST API, SSE, streaming upload, HTTP Range video streaming, WebVTT/SRT subtitles, serve tĩnh `frontend/dist/`)
 - [x] Xây dựng và build Frontend React 19 + Vite + TypeScript + Tailwind CSS v4 (`frontend/` → `frontend/dist/`)
-- [x] Tạo launcher 1-click `start_web.bat` (tự dọn cổng 8000 cũ + mở trình duyệt) và `stop_web.bat`
+- [x] Tạo launcher 1-click `start_web.bat` (chuẩn Windows CRLF, tự dọn cổng 8000 cũ + mở trình duyệt) và `stop_web.bat`
+- [x] Tích hợp giới hạn CPU tối đa 80% (`SetProcessAffinityMask` + `BELOW_NORMAL_PRIORITY_CLASS` + `ZeroTTS` threads + FFmpeg `-threads`)
+- [x] Tích hợp `zerotts.normalize_vi_text()` vào Stage 4 + cập nhật prompt đồng nhất 100% `vi_text`/`tts_text` & `syllables_per_sec: 4.8`
 - [x] Kiểm thử live giao diện Web Studio tại `http://127.0.0.1:8000` (HTTP 200 tất cả API, 0 lỗi console, xem trước & tải video mượt)
-- [x] Cập nhật đồng bộ toàn bộ tài liệu (`PRD_Auto_ViDub_Pipeline.md` v3.0, `PROJECT_STATE.md`, `README.md`, `todo.md`)
+- [x] Cập nhật đồng bộ toàn bộ tài liệu (`PRD_Auto_ViDub_Pipeline.md` v3.0, `PRD_Auto_ViDub_Web_Studio.md`, `PROJECT_STATE.md`, `README.md`, `todo.md`)

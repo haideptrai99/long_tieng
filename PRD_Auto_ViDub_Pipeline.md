@@ -16,6 +16,7 @@ Mọi code trong dự án tuân thủ 4 nguyên tắc cốt lõi:
    - Tối ưu chuyên biệt cho GPU 4 GB VRAM (như **NVIDIA GeForce GTX 1050 Ti**, kiến trúc Pascal `sm_61`) dùng `torch==2.6.0+cu124` + `PYTORCH_CUDA_ALLOC_CONF=max_split_size_mb:128`.
    - **Demucs:** Tự động giới hạn `--segment 5` (fallback giảm dần `5s → 4s → 3s → CPU`) khi gặp OOM.
    - **WhisperX:** Dùng `cuda` với `compute_type="int8"`, tự động giới hạn `batch_size <= 2` cho GPU `<= 4.5 GB` VRAM để chống tràn VRAM ngầm (Windows WDDM Shared GPU Memory thrashing); tự fallback sang CPU `int8` nếu không có CUDA.
+   - **Giới hạn CPU (`max_cpu_percent: 80`, `low_priority: true`):** Khóa cứng `SetProcessAffinityMask` trên Windows (3/4 luồng trên CPU 4 nhân = trần 75% CPU), đặt `BELOW_NORMAL_PRIORITY_CLASS`, giới hạn `OMP_NUM_THREADS`, `ZeroTTS(intra_op_num_threads)` và FFmpeg `-threads` để máy không bị treo/lag khi chạy nền.
 4. **Zero Paid API:** Không sử dụng bất kỳ API trả phí bên ngoài nào. Khâu dịch thuật hỗ trợ cả 2 chế độ:
    - **Chế độ tự động (1-Click Auto):** Gọi `agy.EXE -p ... --effort low` chạy song song 3 luồng (`src/stage3_auto_agy.py`) kèm Pydantic validation & auto-retry.
    - **Chế độ thủ công/Agentic:** Xuất/nhập file JSON cục bộ để Google Gemini (Helium Low) trong Antigravity trực tiếp đọc và ghi kết quả.
@@ -90,7 +91,8 @@ Mọi code trong dự án tuân thủ 4 nguyên tắc cốt lõi:
 Tách thành **2 Pass** phối hợp giữa Python (chia batch + validate bằng Pydantic) và **Google Gemini (Helium Low) / `agy.EXE`**:
 
 * **Thông số kỹ thuật bắt buộc:**
-  * Công thức ngân sách âm tiết: $\text{max\_syllables} = \max(3, \lfloor \text{duration\_sec} \times 4.2 \rfloor)$.
+  * Công thức ngân sách âm tiết: $\text{max\_syllables} = \max(3, \lfloor \text{duration\_sec} \times 4.8 \rfloor)$ (tối ưu theo tốc độ đọc tự nhiên của ZeroTTS).
+  * Đồng nhất 100% nội dung giữa `vi_text` và `tts_text` (cấm lược bớt từ/thông tin riêng ở `tts_text`; giữ nguyên số, `%`, ngày giờ tự nhiên để Stage 4 chuẩn hóa qua `normalize_vi_text`).
   * Kích thước lô (Batch Size): `20` đến `25` segments/file (`batches/batch_001_in.json`, ...).
   * Sliding Window: Kèm `2` câu trước (`prev_context`) và `2` câu sau (`next_context`).
   * Vòng lặp rút gọn (Overflow Retry): Tối đa `2` vòng (`max_retries = 2`).
@@ -152,7 +154,8 @@ Tách thành **2 Pass** phối hợp giữa Python (chia batch + validate bằng
 2. **`prompts/stage3_condense.md` (Pass 2 - Overflow Retry):** Rút gọn `current_tts_text` sao cho số âm tiết $\le$ `target_max_syllables`, cắt bỏ từ đệm thừa, giữ nguyên ý chính của `en`.
 
 ### Stage 4: Tổng hợp Giọng đọc Tiếng Việt Cục bộ (`src/stage4_tts.py`)
-* Sử dụng **`zeroweight-ai/ZeroTTS`** (chạy 100% offline trên CPU qua ONNX Runtime, đầu ra gốc 48kHz, không giới hạn tốc độ / không lỗi mạng).
+* Sử dụng **`zeroweight-ai/ZeroTTS`** (chạy 100% offline trên CPU qua ONNX Runtime, đầu ra gốc 48kHz, giới hạn `intra_op_num_threads` theo `max_cpu_percent`, không giới hạn tốc độ / không lỗi mạng).
+* Tự động tiền xử lý văn bản bằng **`zerotts.normalize_vi_text()`** trước khi tổng hợp giọng nói (mở rộng chính xác ngày tháng, giờ, số, phần trăm, phân số và từ viết tắt sang tiếng Việt nói chuẩn).
 * Hỗ trợ **8 giọng đọc tiếng Việt tích hợp**:
   * **Nam:** `quangminh` (mặc định), `huuduc`, `giahuy`, `tiendat`.
   * **Nữ:** `maichi`, `baotrang`, `hamy`, `kimoanh`.

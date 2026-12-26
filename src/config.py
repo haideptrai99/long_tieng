@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import ctypes
+import math
 import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -27,8 +30,10 @@ class ProjectConfig(BaseModel):
 
 class HardwareConfig(BaseModel):
     device: str = "auto"
-    cuda_compute_type: str = "float16"
+    cuda_compute_type: str = "int8"
     cpu_compute_type: str = "int8"
+    max_cpu_percent: int = Field(default=80, ge=10, le=100)
+    low_priority: bool = True
 
 
 class Stage1Config(BaseModel):
@@ -142,6 +147,11 @@ def load_config(config_path: Path | None = None) -> AppConfig:
         cfg.project.default_video = Path(demo)
     if device := os.getenv("DEVICE"):
         cfg.hardware.device = device
+    if max_cpu := os.getenv("MAX_CPU_PERCENT"):
+        try:
+            cfg.hardware.max_cpu_percent = max(10, min(100, int(max_cpu)))
+        except ValueError:
+            pass
     if model := os.getenv("WHISPER_MODEL"):
         cfg.stage2_transcribe.model_size = model
     if model_id := os.getenv("ZEROTTS_MODEL"):
@@ -149,7 +159,56 @@ def load_config(config_path: Path | None = None) -> AppConfig:
     if voice := os.getenv("ZEROTTS_VOICE"):
         cfg.stage4_tts.voice = voice
 
+    apply_cpu_limits(cfg)
     return cfg
+
+
+def compute_max_cpu_threads(cfg: AppConfig) -> int:
+    """Compute max CPU threads from `hardware.max_cpu_percent` (e.g. 80% of 4 cores -> 3)."""
+    total = os.cpu_count() or 4
+    pct = max(10, min(100, int(cfg.hardware.max_cpu_percent)))
+    if pct >= 100:
+        return total
+    return max(1, min(total, math.floor(total * (pct / 100.0))))
+
+
+def apply_cpu_limits(cfg: AppConfig) -> int:
+    """Apply OS-level CPU affinity, BELOW_NORMAL priority (Windows), and thread-pool caps."""
+    total = os.cpu_count() or 4
+    max_threads = compute_max_cpu_threads(cfg)
+
+    for var in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
+        os.environ[var] = str(max_threads)
+
+    if sys.platform == "win32":
+        try:
+            kernel32 = ctypes.windll.kernel32
+            kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+            kernel32.SetProcessAffinityMask.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+            kernel32.SetProcessAffinityMask.restype = ctypes.c_int
+            kernel32.SetPriorityClass.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+            kernel32.SetPriorityClass.restype = ctypes.c_int
+
+            h_proc = kernel32.GetCurrentProcess()
+            if max_threads < total:
+                # Hard OS-level core cap inherited by child subprocesses (ffmpeg, demucs, etc.)
+                affinity_mask = (1 << max_threads) - 1
+                kernel32.SetProcessAffinityMask(h_proc, affinity_mask)
+            if cfg.hardware.low_priority:
+                # BELOW_NORMAL_PRIORITY_CLASS = 0x00004000
+                kernel32.SetPriorityClass(h_proc, 0x00004000)
+        except Exception:
+            pass
+
+    if "torch" in sys.modules:
+        try:
+            import torch  # type: ignore[import-not-found]
+
+            torch.set_num_threads(max_threads)
+        except Exception:
+            pass
+
+    return max_threads
 
 
 def slugify_video_name(video_path: Path) -> str:

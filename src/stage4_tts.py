@@ -15,7 +15,7 @@ from pydub.silence import detect_leading_silence
 from rich.console import Console
 from rich.progress import BarColumn, Progress, SpinnerColumn, TextColumn, TimeElapsedColumn
 
-from src.config import AppConfig
+from src.config import AppConfig, compute_max_cpu_threads
 
 console = Console()
 
@@ -103,13 +103,19 @@ def run_stage4(
         return tts_dir
 
     os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
-    from zerotts import ZeroTTS  # type: ignore[import-not-found]
+    from zerotts import ZeroTTS, normalize_vi_text  # type: ignore[import-not-found]
 
+    max_threads = compute_max_cpu_threads(cfg)
     console.print(
         f"[cyan]Stage 4:[/cyan] Nạp mô hình cục bộ [bold]{model_id}[/bold] "
-        f"(giọng: [bold]{chosen_voice}[/bold], cần tạo {len(pending_ids)}/{len(segments)} segments)..."
+        f"(giọng: [bold]{chosen_voice}[/bold], CPU limit: {max_threads}/{os.cpu_count() or 4} luồng, "
+        f"cần tạo {len(pending_ids)}/{len(segments)} segments)..."
     )
-    tts = ZeroTTS.from_pretrained(model_id)
+    tts = ZeroTTS.from_pretrained(
+        model_id,
+        intra_op_num_threads=max_threads,
+        codec_intra_op_num_threads=max_threads,
+    )
     available_voices = tts.list_voices()
     if chosen_voice not in available_voices:
         raise ValueError(
@@ -163,9 +169,10 @@ def run_stage4(
                     continue
 
                 raw_tmp = tts_dir / f"seg_{seg_id:04d}.raw.wav"
+                spoken_text = normalize_vi_text(tts_text)
                 try:
                     audio_arr = tts.synthesize(
-                        tts_text,
+                        spoken_text,
                         voice=chosen_voice,
                         cfg_scale=s4.cfg_scale,
                         audio_temperature=s4.audio_temperature,
@@ -200,6 +207,7 @@ def run_stage4(
                     "engine": "zerotts",
                     "voice": chosen_voice,
                     "hash": cur_hash,
+                    "normalized_text": spoken_text,
                     "actual_audio_sec": duration_sec,
                 }
                 synthesized += 1

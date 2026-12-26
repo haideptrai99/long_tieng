@@ -11,6 +11,10 @@ hardware:
   # Với GTX 1050 Ti (Pascal sm_61, 4GB VRAM), "int8" chạy nhanh nhất và không bị tràn VRAM sang RAM
   cuda_compute_type: "int8"
   cpu_compute_type: "int8"
+  # Giới hạn mức sử dụng CPU tối đa (10-100%). Trên CPU 4 luồng, 80% -> giới hạn 3/4 luồng (<= 75% CPU)
+  max_cpu_percent: 80
+  # Hạ mức ưu tiên tiến trình xuống BELOW_NORMAL trên Windows để máy không bị giật lag khi chạy nền
+  low_priority: true
 
 stage1_separate:
   model: "htdemucs"
@@ -38,7 +42,7 @@ stage2_transcribe:
   pause_split_sec: 0.4
 
 stage3_translate:
-  syllables_per_sec: 4.2
+  syllables_per_sec: 4.8
   min_syllables: 3
   batch_size: 25
   prev_context_size: 2
