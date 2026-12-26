@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+
+# Environment
+.env
+
+# Workspace outputs & temp media
+workspace/*
+!workspace/.gitkeep
+
+# Large media files (do not commit to Git)
+video_demo/
+*.mp4
+*.mkv
+*.mov
+*.avi
+*.wav
+*.mp3
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/

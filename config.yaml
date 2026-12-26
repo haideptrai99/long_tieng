@@ -1,0 +1,85 @@
+# Auto-ViDub Pipeline Configuration (PRD v2.0)
+
+project:
+  workspace_dir: "workspace"
+  prompts_dir: "prompts"
+  default_video: "video_demo/The Home Repo The effortless multi-repo agent setup.mp4"
+
+hardware:
+  # "auto" tự nhận diện CUDA; nếu không có GPU hoặc thiếu VRAM sẽ fallback sang CPU
+  device: "auto"
+  # Với GTX 1050 Ti (Pascal sm_61, 4GB VRAM), "int8" chạy nhanh nhất và không bị tràn VRAM sang RAM
+  cuda_compute_type: "int8"
+  cpu_compute_type: "int8"
+
+stage1_separate:
+  model: "htdemucs"
+  sample_rate: 44100
+  channels: 2
+  # Tối ưu chống tràn VRAM cho GPU 4GB (GTX 1050 Ti):
+  # Thử lần lượt các mức --segment nhỏ dần (5s -> 4s -> 3s) trước khi fallback CPU
+  gpu_segment_sec: 5
+  gpu_fallback_segments: [5, 4, 3]
+  shifts: 0
+  overlap: 0.15
+  # Khi bật --skip-separate, hạ âm lượng track gốc xuống mức dB này lúc mix
+  skip_separate_bg_db: -18.0
+
+stage2_transcribe:
+  # Với GTX 1050 Ti (4GB VRAM), mặc định "medium" + batch_size=2 giữ VRAM < 2.2GB (tránh WDDM swap sang RAM)
+  model_size: "medium"
+  language: "en"
+  batch_size: 2
+  vad_onset: 0.5
+  vad_offset: 0.363
+  # Smart Segmentation
+  min_segment_sec: 1.5
+  max_segment_sec: 7.0
+  pause_split_sec: 0.4
+
+stage3_translate:
+  syllables_per_sec: 4.2
+  min_syllables: 3
+  batch_size: 25
+  prev_context_size: 2
+  next_context_size: 2
+  max_retries: 2
+  forbidden_tts_chars: "[]()*_/#&"
+  default_context:
+    domain: "General / Tech Tutorial"
+    tone: "Tự nhiên, gần gũi (xưng 'mình - các bạn')"
+    glossary: {}
+
+stage4_tts:
+  # ZeroTTS local ONNX (zeroweight-ai/ZeroTTS) — chạy 100% offline trên CPU, không rate-limit
+  # Giọng nam: quangminh, huuduc, giahuy, tiendat | Giọng nữ: maichi, baotrang, hamy, kimoanh
+  model_id: "zeroweight-ai/ZeroTTS"
+  voice: "quangminh"
+  cfg_scale: 1.0
+  audio_temperature: 0.8
+  # Silence trimming (pydub)
+  silence_thresh_db: -42.0
+  min_silence_ms: 80
+  keep_silence_ms: 40
+
+stage5_sync:
+  # Gap Borrowing: D_max = D_orig + min(G_next - safety_gap_sec, max_borrow_sec)
+  safety_gap_sec: 0.15
+  max_borrow_sec: 0.80
+  # Time-Stretching thresholds
+  max_normal_speed: 1.25
+  max_forced_speed: 1.35
+  # Ưu tiên pyrubberband nếu có binary rubberband, nếu không fallback FFmpeg atempo
+  prefer_rubberband: true
+
+stage6_mux:
+  # Chuẩn hóa âm lượng thoại (EBU R128)
+  target_lufs: -14.0
+  true_peak_db: -1.5
+  lra: 11.0
+  # Auto-Ducking (FFmpeg sidechaincompress)
+  ducking_threshold: 0.03
+  ducking_ratio: 6.0
+  ducking_attack_ms: 20
+  ducking_release_ms: 250
+  embed_soft_sub: true
