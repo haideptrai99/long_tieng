@@ -27,3 +27,6 @@ video_demo/
 .DS_Store
 Thumbs.db
 .vscode/
+
+# Frontend dependencies
+frontend/node_modules/

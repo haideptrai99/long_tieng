@@ -1,24 +1,64 @@
-# PROJECT_STATE — Auto-ViDub Pipeline
+# PROJECT_STATE — Auto-ViDub Pipeline & Web Studio
 
 **Cập nhật lần cuối:** 2026-12-26  
-**Trạng thái dự án:** **HOÀN THÀNH TOÀN BỘ 5 PHASE & LỒNG TIẾNG TRỌN VẸN FULL VIDEO DEMO (8p53s)**
+**Phiên bản PRD đồng bộ:** v3.0 (`PRD_Auto_ViDub_Pipeline.md`)  
+**Trạng thái dự án:** **HOÀN THÀNH TOÀN BỘ 6 PHASE (CLI Pipeline + Full Video Demo 8p53s + Web Studio 1-Click Auto)**
 
 ---
 
-## 1. Kiến trúc Runtime đã Tối ưu cho Windows + GTX 1050 Ti (4 GB VRAM)
-- **PyTorch CUDA:** `torch==2.6.0+cu124`, `torchaudio==2.6.0+cu124`, `torchvision==0.21.0+cu124` (hỗ trợ gốc Pascal `sm_61` của GTX 1050 Ti).
-- **Stage 1 (`Demucs htdemucs` trên GPU):** Tự động kích hoạt chế độ chống tràn VRAM 4 GB (`PYTORCH_CUDA_ALLOC_CONF=max_split_size_mb:128`, `--segment 5` với fallback `5 → 4 → 3 → CPU`, `--shifts 0`, `--overlap 0.15`). Tách toàn bộ 8p53s chỉ mất **1 phút 38 giây**.
-- **Stage 2 (`WhisperX medium` trên GPU):** Dùng `cuda` với `compute_type=int8`, `batch_size=2` (auto-cap `<= 2` cho GPU `<= 4.5 GB` VRAM, chống WDDM swap sang RAM). Nhận diện + Forced Alignment toàn bộ 8p53s chỉ mất **2 phút 14 giây** (113 segments).
-- **Stage 3 (`Google Gemini Helium Low`):** Chia 5 batch (`batch_001`–`batch_005`), dịch song song 5 subagent, PASS validation 113/113 segments.
-- **Stage 4 (`ZeroTTS` — `zeroweight-ai/ZeroTTS`):** Thay thế hoàn toàn Microsoft Edge-TTS bằng mô hình TTS tiếng Việt cục bộ ONNX (100% offline, 0 rate-limit, 48kHz). 8 giọng tích hợp (`quangminh`, `huuduc`, `giahuy`, `tiendat`, `maichi`, `baotrang`, `hamy`, `kimoanh`).
-- **Stage 5 (`Sync Engine`):** Gap Borrowing + FFmpeg `atempo`. Đạt **113/113 segments ở tốc độ tự nhiên `1.00x` (0 overflow)**.
-- **Stage 6 (`Mixing & Muxing`):** `loudnorm -14.0 LUFS` + `sidechaincompress` Auto-Ducking + `-c:v copy` + soft-sub `vi.srt`.
+## 1. Thông tin Môi trường (Windows)
+- **Workspace:** `d:\long_tieng` (GitHub: `https://github.com/haideptrai99/long_tieng.git`, branch `main`)
+- **Python:** `3.12.10` (môi trường ảo `.venv/` — đã cài đầy đủ AI/Audio + FastAPI/Uvicorn)
+- **Node.js & npm:** `v24.16.0` / `12.2.3` (dùng để build `frontend/` → `frontend/dist/`)
+- **FFmpeg & FFprobe:** `9.0.2-full_build-www.gyan.dev` (trên `PATH`)
+- **Antigravity CLI:** `agy.EXE` (`C:\Users\haidaica\.gemini\bin\agy.EXE`) — chạy headless dịch tự động Stage 3
+- **GPU:** `NVIDIA GeForce GTX 1050 Ti` (4.0 GB VRAM, Pascal `sm_61`) với `torch==2.6.0+cu124`, `torchaudio==2.6.0+cu124`, `torchvision==0.21.0+cu124`
 
 ---
 
-## 2. Thành phẩm Full Video Demo
-- **Video thành phẩm:** `workspace/the_home_repo_the_effortless_multi_repo_agent_setup/video_vidub.mp4` (`88.47 MB`, `533.30s`)
-  - Video: H.264 `1920x1080` (copy nguyên bản)
-  - Audio: AAC `44100 Hz` stereo (`language=vie`, giọng nam `quangminh` từ ZeroTTS)
-  - Subtitle: `mov_text` (`language=vie`)
-- **Phụ đề tiếng Việt:** `workspace/the_home_repo_the_effortless_multi_repo_agent_setup/vi.srt`
+## 2. Trạng thái các Phase
+| Phase | Nội dung | Trạng thái | Ghi chú kiểm chứng |
+| :--- | :--- | :--- | :--- |
+| **Phase 1** | Setup & Scaffolding (`.env`, `config.yaml`, `requirements.txt`, `prompts/`, `src/`, `main.py`) | **Done** | `main.py check-env` PASS |
+| **Phase 2** | Stage 1 (Demucs GPU anti-OOM) & Stage 2 (WhisperX GPU `int8` + Smart Segmentation) | **Done** | Full 8p53s: Demucs **1p38s** (0 OOM), WhisperX **2p14s** (113 segments) |
+| **Phase 3** | Stage 3 (`prepare/validate/merge/apply-overflow` + `auto-translate` bằng `agy.EXE`) | **Done** | 5/5 batch (113/113 câu) PASS; `auto-translate` 8/8 PASS trong 21s |
+| **Phase 4** | Stage 4 (**ZeroTTS offline 48kHz**) & Stage 5 (Gap Borrowing + Time-Stretching + Overflow Retry) | **Done** | 113/113 câu ZeroTTS (`quangminh`) 0 lỗi; **113/113 câu đạt `1.00x`** (0 overflow) |
+| **Phase 5** | Stage 6 (`loudnorm` + `sidechaincompress` Auto-Ducking + Mux `-c:v copy` + soft-sub) | **Done** | Xuất `video_vidub.mp4` (`88.47 MB`, `533.30s`) trong 51s |
+| **Phase 6** | **Auto-ViDub Web Studio** (FastAPI + React/Vite/Tailwind SPA + `agy.EXE` 3 luồng + `.bat` launchers) | **Done** | Build `frontend/dist/` 3.09s (0 lỗi TS); kiểm thử live `http://127.0.0.1:8000` PASS |
+
+---
+
+## 3. Kiến trúc Runtime & Tối ưu đã Áp dụng
+- **Stage 1 (`src/stage1_separate.py`):** Demucs `htdemucs` trên GPU GTX 1050 Ti với `PYTORCH_CUDA_ALLOC_CONF=max_split_size_mb:128`, `--shifts 0`, `--overlap 0.15`, `-j 1`, `--segment 5` (tự động fallback `5s → 4s → 3s → CPU`).
+- **Stage 2 (`src/stage2_transcribe.py`):** WhisperX `medium` trên `cuda` (`compute_type="int8"`), tự động giới hạn `batch_size <= 2` cho GPU `<= 4.5 GB` VRAM (chống WDDM swap sang RAM), `TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1`.
+- **Stage 3 (`src/stage3_translate.py` & `src/stage3_auto_agy.py`):** Hỗ trợ cả dịch thủ công qua Antigravity lẫn chạy tự động bằng `agy.EXE` song song `3` luồng (`--effort low --disable-slash-commands --output-format text`), tự trích xuất JSON, kiểm duyệt Pydantic và tự retry tối đa `2` lần nếu lỗi schema cho cả Pass 1 & Pass 2.
+- **Stage 4 (`src/stage4_tts.py`):** Dùng **`zeroweight-ai/ZeroTTS`** (100% offline ONNX, 48kHz, thay thế hoàn toàn Edge-TTS), hỗ trợ 8 giọng tích hợp (Nam: `quangminh`, `huuduc`, `giahuy`, `tiendat`; Nữ: `maichi`, `baotrang`, `hamy`, `kimoanh`), cắt khoảng lặng bằng `pydub`, lưu cache content-hash từng câu trong `tts_raw/tts_manifest.json`.
+- **Stage 5 (`src/stage5_sync.py`):** Gap Borrowing + `pyrubberband` (fallback tự động FFmpeg `atempo`), tự xuất `overflow_in.json` khi $R > 1.25\times$.
+- **Stage 6 (`src/stage6_mux.py`):** `loudnorm -14.0 LUFS` + `sidechaincompress` Auto-Ducking + `alimiter=limit=0.95` + mux `-c:v copy` + AAC `192k` (`vie`) + soft-sub `vi.srt` (`mov_text`, `vie`).
+- **Web Studio (`web/app.py`, `web/job_manager.py`, `frontend/`):**
+  - Hàng đợi **1 job hoạt động tại 1 thời điểm** (an toàn VRAM 4 GB), hỗ trợ Hủy (Cancel) & Chạy lại từ Stage bất kỳ (Resumable).
+  - Live log realtime qua SSE (`/api/jobs/{id}/events`), upload streaming (`/api/upload`), phát video HTTP Range (`/api/projects/{slug}/video`), phụ đề WebVTT/SRT (`/api/projects/{slug}/subtitle/{lang}`), lịch sử dự án `workspace/` (`/api/projects`).
+  - Khởi động 1-click: `start_web.bat` (tự dọn tiến trình cũ trên cổng `8000` và mở trình duyệt) | Dừng hẳn: `Ctrl+C` hoặc `stop_web.bat`.
+
+---
+
+## 4. Thành phẩm đã Kiểm chứng trong `workspace/`
+1. **Full Video Demo (`workspace/the_home_repo_the_effortless_multi_repo_agent_setup/`):**
+   - `video_vidub.mp4`: `88.47 MB`, `533.30s` (`1920x1080` H.264 + AAC 44.1kHz stereo `vie` giọng `quangminh` + soft-sub `vi.srt`).
+   - `source.srt`, `vi.srt`, `translated_vi.json`, `sync_report.json` (113/113 segments `1.00x`).
+2. **Clip Test 30s (`workspace/test_clip_30s/`):**
+   - `video_vidub.mp4`: `7.59 MB`, `30.50s` (8/8 segments, đã kiểm thử cả Pass 2 Overflow Retry & `auto-translate` bằng `agy.EXE`).
+
+---
+
+## 5. Lệnh Sử dụng Nhanh (Windows PowerShell)
+```powershell
+# Mở Web Studio 1-Click Auto (http://127.0.0.1:8000)
+.\start_web
+
+# Dừng hẳn Web Studio
+.\stop_web
+
+# Kiểm tra môi trường CLI
+.\.venv\Scripts\python.exe main.py check-env
+```

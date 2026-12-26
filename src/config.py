@@ -67,6 +67,12 @@ class Stage3Config(BaseModel):
     next_context_size: int = 2
     max_retries: int = 2
     forbidden_tts_chars: str = "[]()*_/#&"
+    agy_bin: str = "agy.EXE"
+    agy_effort: str = "low"
+    agy_model: str = ""
+    agy_concurrency: int = 3
+    agy_timeout_sec: int = 180
+    agy_max_retries: int = 2
     default_context: TranslationContext = Field(default_factory=TranslationContext)
 
 
@@ -99,6 +105,11 @@ class Stage6Config(BaseModel):
     embed_soft_sub: bool = True
 
 
+class WebConfig(BaseModel):
+    host: str = "127.0.0.1"
+    port: int = 8000
+
+
 class AppConfig(BaseModel):
     project: ProjectConfig = Field(default_factory=ProjectConfig)
     hardware: HardwareConfig = Field(default_factory=HardwareConfig)
@@ -108,6 +119,7 @@ class AppConfig(BaseModel):
     stage4_tts: Stage4Config = Field(default_factory=Stage4Config)
     stage5_sync: Stage5Config = Field(default_factory=Stage5Config)
     stage6_mux: Stage6Config = Field(default_factory=Stage6Config)
+    web: WebConfig = Field(default_factory=WebConfig)
 
 
 def load_config(config_path: Path | None = None) -> AppConfig:

@@ -1,63 +1,72 @@
-# Product Requirements Document (PRD): Auto-ViDub Pipeline (All-in-One)
+# Product Requirements Document (PRD): Auto-ViDub Pipeline (All-in-One + Web Studio)
 
-**Phiên bản:** 2.0 (All-in-One Self-Contained Spec for Google Antigravity)  
+**Phiên bản:** 3.0 (Production-Verified Spec — GTX 1050 Ti GPU + ZeroTTS Offline + Web Studio)  
 **Vai trò thiết kế:** Principal Architect  
-**Môi trường phát triển mục tiêu:** Google Antigravity (Agentic IDE) + Windows (Python 3.12+)  
-**Mục tiêu cốt lõi:** Xây dựng hệ thống tự động hóa hoàn toàn quy trình từ Video gốc $\rightarrow$ Tách nền/Giọng nói $\rightarrow$ Tạo SRT chuẩn dấu câu & timestamp $\rightarrow$ Dịch thuật ngữ cảnh & căn chỉnh độ dài bằng **Google Gemini (Helium Low)** trong Google Antigravity $\rightarrow$ Lồng tiếng Việt tự nhiên, ngắt nghỉ khớp tuyệt đối với video gốc bằng 100% thư viện GitHub miễn phí.
+**Môi trường phát triển mục tiêu:** Google Antigravity (Agentic IDE) + Windows (Python 3.12+, Node.js 24+, NVIDIA GTX 1050 Ti 4 GB VRAM)  
+**Mục tiêu cốt lõi:** Xây dựng hệ thống tự động hóa hoàn toàn quy trình từ Video gốc $\rightarrow$ Tách nền/Giọng nói (GPU) $\rightarrow$ Tạo SRT chuẩn dấu câu & timestamp (GPU) $\rightarrow$ Dịch thuật ngữ cảnh & căn chỉnh độ dài tự động bằng **Google Gemini / `agy.EXE`** $\rightarrow$ Lồng tiếng Việt tự nhiên 100% offline bằng **ZeroTTS** $\rightarrow$ Khớp nhịp & Hòa âm Auto-Ducking xuất `video_vidub.mp4`, hỗ trợ cả **CLI** lẫn **Web Studio 1-Click Auto** bằng 100% thư viện miễn phí.
 
 ---
 
 ## 1. Quy tắc Kiến trúc Bắt buộc (Core Architectural Rules)
 
-Mọi code do Agent sinh ra bắt buộc phải tuân thủ 4 nguyên tắc sau:
-1. **Modular & Resumable Pipeline:** Tách biệt rõ 6 stage. Mọi stage lưu checkpoint trung gian (JSON/WAV/SRT) vào `workspace/<video_slug>/`. Nếu chạy lại, tự động skip các stage đã hoàn thành trừ khi có cờ `--force`.
-2. **Windows-Safe & UTF-8 First:** Dùng `pathlib.Path` cho mọi đường dẫn. Mọi thao tác đọc/ghi text, JSON, SRT bắt buộc dùng `encoding="utf-8"`. Subprocess gọi `ffmpeg`/`ffprobe`/`demucs` phải bắt lỗi và in rõ `stderr`.
-3. **Hardware Fallback:** WhisperX và Demucs tự động nhận diện CUDA (GPU); nếu không có GPU hoặc thiếu VRAM, tự động fallback sang CPU (`int8` cho WhisperX) thay vì crash.
-4. **Zero Paid API:** Không sử dụng bất kỳ API trả phí bên ngoài nào. Khâu dịch thuật dùng cơ chế xuất/nhập file JSON cục bộ để **Google Gemini (Helium Low)** trong Google Antigravity trực tiếp đọc và ghi kết quả.
+Mọi code trong dự án tuân thủ 4 nguyên tắc cốt lõi:
+1. **Modular & Resumable Pipeline:** Tách biệt rõ 6 stage. Mọi stage lưu checkpoint trung gian (JSON/WAV/SRT/Manifest) vào `workspace/<video_slug>/`. Nếu chạy lại, tự động skip các stage đã hoàn thành trừ khi có cờ `--force` hoặc chọn `start_from_stage`.
+2. **Windows-Safe & UTF-8 First:** Dùng `pathlib.Path` cho mọi đường dẫn. Mọi thao tác đọc/ghi text, JSON, SRT bắt buộc dùng `encoding="utf-8"`. Subprocess gọi `ffmpeg`/`ffprobe`/`demucs`/`agy.EXE` bắt lỗi đầy đủ và in rõ `stderr`.
+3. **Low-VRAM GPU Optimization & Hardware Fallback:**
+   - Tối ưu chuyên biệt cho GPU 4 GB VRAM (như **NVIDIA GeForce GTX 1050 Ti**, kiến trúc Pascal `sm_61`) dùng `torch==2.6.0+cu124` + `PYTORCH_CUDA_ALLOC_CONF=max_split_size_mb:128`.
+   - **Demucs:** Tự động giới hạn `--segment 5` (fallback giảm dần `5s → 4s → 3s → CPU`) khi gặp OOM.
+   - **WhisperX:** Dùng `cuda` với `compute_type="int8"`, tự động giới hạn `batch_size <= 2` cho GPU `<= 4.5 GB` VRAM để chống tràn VRAM ngầm (Windows WDDM Shared GPU Memory thrashing); tự fallback sang CPU `int8` nếu không có CUDA.
+4. **Zero Paid API:** Không sử dụng bất kỳ API trả phí bên ngoài nào. Khâu dịch thuật hỗ trợ cả 2 chế độ:
+   - **Chế độ tự động (1-Click Auto):** Gọi `agy.EXE -p ... --effort low` chạy song song 3 luồng (`src/stage3_auto_agy.py`) kèm Pydantic validation & auto-retry.
+   - **Chế độ thủ công/Agentic:** Xuất/nhập file JSON cục bộ để Google Gemini (Helium Low) trong Antigravity trực tiếp đọc và ghi kết quả.
 
 ---
 
-## 2. Tech Stack (100% Free GitHub Libs + Antigravity Native)
+## 2. Tech Stack (100% Free Open-Source + Antigravity Native)
 
 | Giai đoạn | Chức năng | Thư viện / Công cụ | Lý do lựa chọn |
 | :--- | :--- | :--- | :--- |
-| **Core Runtime** | Ngôn ngữ & Validation | **Python 3.12+**, `pydantic`, `rich`, `typer` | Mạnh về AI/Audio, validate JSON chặt chẽ, CLI đẹp. |
-| **Media I/O** | Tách/Ghép Audio-Video | **FFmpeg** (`ffmpeg-python`) | Xử lý cực nhanh, hỗ trợ filter `atempo`, `loudnorm`, `sidechaincompress`. |
-| **Stage 1: Separation** | Tách giọng & Nhạc nền | **`facebookresearch/demucs`** (`htdemucs`) | Tách Vocal và BGM/SFX sắc nét nhất, giữ nguyên nhạc nền gốc. |
-| **Stage 2: ASR & Align** | Speech-to-Text + Dấu câu | **`m-bain/whisperX`** (`faster-whisper`) | Nhanh gấp $4\times$, căn chỉnh timestamp từng mili-giây, tự phục hồi dấu câu. |
-| **Stage 3: Translation** | Dịch ngữ cảnh & Căn nhịp | **Google Gemini (Helium Low)** @ Antigravity | Chạy trực tiếp qua Agentic Workflow, tối ưu dấu câu & độ dài câu dịch. |
-| **Stage 4: TTS** | Giọng đọc Tiếng Việt | **`rany2/edge-tts`** (`vi-VN-NamMinhNeural` / `vi-VN-HoaiMyNeural`) | Miễn phí, không cần GPU, giọng tự nhiên, tôn trọng dấu câu ngắt nghỉ. |
-| **Stage 5: Sync Engine** | Khớp nhịp & Co giãn tốc độ | **`bmcfee/pyrubberband`** (hoặc FFmpeg `atempo`) + `pydub` | Co giãn thời lượng giữ nguyên cao độ (pitch-preserving) + Gap Borrowing. |
-| **Stage 6: Mixing** | Hòa âm & Xuất Video | **FFmpeg** (`loudnorm` + `sidechaincompress`) | Tự động giảm nhạc nền (Auto-Ducking) khi có thoại, mux `-c:v copy`. |
+| **Core Runtime** | Ngôn ngữ & Validation | **Python 3.12+**, `pydantic`, `rich`, `typer`, `PyYAML`, `python-dotenv` | Mạnh về AI/Audio, validate JSON chặt chẽ, CLI đẹp, cấu hình `.env` + `config.yaml`. |
+| **Media I/O** | Tách/Ghép Audio-Video | **FFmpeg 9.x** (`ffmpeg-python`) | Xử lý cực nhanh, hỗ trợ `atempo`, `loudnorm`, `sidechaincompress`, `alimiter`. |
+| **Stage 1: Separation** | Tách giọng & Nhạc nền | **`facebookresearch/demucs`** (`htdemucs`, `torch 2.6.0+cu124`) | Tách Vocal và BGM/SFX sắc nét, chạy GPU 4 GB VRAM với `--segment` chống OOM. |
+| **Stage 2: ASR & Align** | Speech-to-Text + Dấu câu | **`m-bain/whisperX`** (`faster-whisper` `medium` `int8`) | Nhanh gấp $4\times$, căn chỉnh timestamp từng mili-giây, tự phục hồi dấu câu. |
+| **Stage 3: Translation** | Dịch ngữ cảnh & Căn nhịp | **Google Gemini (Helium Low)** @ Antigravity / **`agy.EXE`** | Chạy tự động song song 3 luồng không cần API key, kiểm duyệt chặt bằng Pydantic. |
+| **Stage 4: TTS** | Giọng đọc Tiếng Việt | **`zeroweight-ai/ZeroTTS`** (ONNX Runtime, 48kHz Offline) | **100% offline cục bộ**, 0 rate-limit, 8 giọng Nam/Nữ tự nhiên, đọc tốt từ tiếng Anh xen kẽ. *(Đã thay thế `edge-tts` do lỗi server rate-limit `close code 1006`)* |
+| **Stage 5: Sync Engine** | Khớp nhịp & Co giãn tốc độ | **`pyrubberband`** (tự fallback **FFmpeg `atempo`**) + `pydub` + `soundfile` | Co giãn thời lượng giữ nguyên cao độ (pitch-preserving) + Gap Borrowing. |
+| **Stage 6: Mixing** | Hòa âm & Xuất Video | **FFmpeg** (`loudnorm` + `sidechaincompress` + `alimiter`) | Tự động giảm nhạc nền (Auto-Ducking) khi có thoại, mux `-c:v copy` + soft-sub `vi.srt`. |
+| **Web Studio** | Giao diện 1-Click Auto | **FastAPI + Uvicorn** (SSE, Range stream) + **React 19 + Vite + Tailwind CSS v4** | Build tĩnh vào `frontend/dist/`, khởi động 1 lệnh duy nhất (`start_web.bat` / `main.py web`). |
 
 ---
 
 ## 3. Luồng Dữ liệu (Data Pipeline)
 
 ```text
-[Input Video (.mp4/.mkv)]
+[Web Studio UI (React) / CLI (main.py)]
+       │  (Upload / Chọn video + Cấu hình giọng ZeroTTS & ngữ cảnh)
+       ▼
+[Input Video (.mp4/.mkv/.mov/.webm)]
        │
        ▼ (FFmpeg)
-[Raw Audio (.wav 44.1kHz)]
+[Raw Audio (.wav 44.1kHz stereo)]
        │
-       ▼ (Stage 1: Demucs - htdemucs)
+       ▼ (Stage 1: Demucs htdemucs — GPU 4GB anti-OOM)
        ├──► [no_vocals.wav] (Nhạc nền & SFX gốc) ─────────────────────────┐
        └──► [vocals.wav] (Giọng nói gốc)                                  │
                  │                                                        │
-                 ▼ (Stage 2: WhisperX + Forced Alignment)                 │
+                 ▼ (Stage 2: WhisperX medium int8 GPU + Forced Alignment) │
        [source.json & source.srt] (Chuẩn dấu câu, timestamp ms)           │
                  │                                                        │
-                 ▼ (Stage 3: Python Batching <-> Gemini Helium Low)       │
+                 ▼ (Stage 3: Python Batching <-> 3x agy.EXE / Gemini)     │
        [translated_vi.json & vi.srt] (Khớp âm tiết, chuẩn dấu câu TTS)    │
                  │                                                        │
-                 ▼ (Stage 4: Edge-TTS + Silence Trimming)                 │
-       [Raw TTS Segments (.wav)] ──(Nếu tràn giờ -> Loop về Stage 3)      │
+                 ▼ (Stage 4: ZeroTTS Offline 48kHz + Silence Trimming)    │
+       [tts_raw/seg_XXXX.wav] ──(Nếu tràn giờ -> Auto Pass 2 qua agy.EXE) │
                  │                                                        │
-                 ▼ (Stage 5: Sync Engine - Gap Borrowing + Rubberband)    │
+                 ▼ (Stage 5: Sync Engine - Gap Borrowing + atempo)        │
        [synced_vi_vocals.wav] (Khớp timeline tuyệt đối với video gốc)     │
                  │                                                        │
-                 ▼ (Stage 6: FFmpeg Auto-Ducking & Muxing) ◄──────────────┘
-[Output Video: video_vidub.mp4] + [vi.srt]
+                 ▼ (Stage 6: FFmpeg Loudnorm + Auto-Ducking & Muxing) ◄───┘
+[Output Video: video_vidub.mp4] + [vi.srt] (Phát & tải trực tiếp trên Web Studio)
 ```
 
 ---
@@ -65,35 +74,40 @@ Mọi code do Agent sinh ra bắt buộc phải tuân thủ 4 nguyên tắc sau:
 ## 4. Đặc tả Kỹ thuật Chi tiết từng Giai đoạn
 
 ### Stage 1: Tách Vocal & Nhạc nền (`src/stage1_separate.py`)
-* Trích xuất audio `.wav` (stereo, 44.1kHz) bằng FFmpeg.
-* Chạy `demucs --two-stems=vocals -n htdemucs` tách thành `vocals.wav` và `no_vocals.wav`.
-* Hỗ trợ cờ `--skip-separate` (nếu bỏ qua, tự động hạ âm lượng track gốc xuống $-18\text{ dB}$ khi mix).
+* Trích xuất audio `raw_audio.wav` (stereo, 44.1kHz, PCM 16-bit) bằng FFmpeg.
+* Kiểm tra tương thích kernel CUDA (`torch.zeros(1, device="cuda")`) và dung lượng VRAM trước khi chạy.
+* Chạy `demucs --two-stems=vocals -n htdemucs --shifts 0 --overlap 0.15 -j 1 --segment <sec>` kèm `PYTORCH_CUDA_ALLOC_CONF=max_split_size_mb:128`.
+* **Chống tràn VRAM 4 GB:** Tự động thử giảm dần `--segment` (`5s → 4s → 3s`) nếu gặp CUDA OOM trước khi fallback sang CPU.
+* Lưu metadata `stage1_meta.json` và hỗ trợ cờ `--skip-separate` (nếu bỏ qua, Stage 6 tự động hạ âm lượng track gốc xuống $-18\text{ dB}$).
 
 ### Stage 2: Tạo SRT chuẩn dấu câu & Timestamp (`src/stage2_transcribe.py`)
-* Chạy `WhisperX` (mặc định `medium` hoặc `large-v3` tùy VRAM) kèm VAD để chống lặp chữ (hallucination).
-* Chạy `whisperx.align()` lấy timestamp cấp độ từ.
+* Đặt `TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1` tương thích PyTorch 2.6 + Pyannote VAD.
+* Chạy `WhisperX` (`medium`, VAD chống hallucination) trên `cuda` với `compute_type="int8"`, tự động giới hạn `batch_size <= 2` cho GPU `<= 4.5 GB` VRAM (tránh WDDM swap sang RAM); tự fallback sang CPU `int8` nếu lỗi CUDA.
+* Giải phóng VRAM (`gc.collect()` + `torch.cuda.empty_cache()`) trước khi chạy `whisperx.align()` lấy timestamp cấp độ từ.
 * **Smart Segmentation:** Ưu tiên ngắt đoạn tại `.`, `?`, `!`, hoặc `,` khi khoảng lặng $> 0.4\text{s}$. Độ dài mỗi block SRT từ $1.5\text{s}$ đến $7.0\text{s}$. Xuất ra `source.json` và `source.srt`.
 
-### Stage 3: Dịch thuật & Kiểm soát Nhịp điệu (`src/stage3_translate.py`)
-Tách thành **2 Pass** phối hợp giữa Python (chia batch + validate bằng Pydantic) và **Google Gemini Helium Low** (đọc/ghi JSON trực tiếp trong Antigravity):
+### Stage 3: Dịch thuật & Kiểm soát Nhịp điệu (`src/stage3_translate.py` & `src/stage3_auto_agy.py`)
+Tách thành **2 Pass** phối hợp giữa Python (chia batch + validate bằng Pydantic) và **Google Gemini (Helium Low) / `agy.EXE`**:
 
 * **Thông số kỹ thuật bắt buộc:**
   * Công thức ngân sách âm tiết: $\text{max\_syllables} = \max(3, \lfloor \text{duration\_sec} \times 4.2 \rfloor)$.
-  * Kích thước lô (Batch Size): `20` đến `25` segments/file (`batch_001_in.json`, ...).
+  * Kích thước lô (Batch Size): `20` đến `25` segments/file (`batches/batch_001_in.json`, ...).
   * Sliding Window: Kèm `2` câu trước (`prev_context`) và `2` câu sau (`next_context`).
   * Vòng lặp rút gọn (Overflow Retry): Tối đa `2` vòng (`max_retries = 2`).
+  * Chạy tự động: `agy.EXE -p <prompt> --effort low --disable-slash-commands --output-format text`, song song `3` luồng (`agy_concurrency: 3`), tự parse JSON & retry tối đa `2` lần nếu lỗi Pydantic.
 * **Các lệnh CLI của Stage 3:**
-  * `python main.py prepare-translate --video <slug> --batch-size 25`: Xuất các file `batch_XXX_in.json`.
+  * `python main.py prepare-translate --video <slug> --batch-size 25`: Xuất các file `batches/batch_XXX_in.json`.
+  * `python main.py auto-translate --video <slug>`: Tự động dịch toàn bộ `batch_XXX_in.json` → `batch_XXX_out.json` bằng `agy.EXE`.
   * `python main.py validate-translate --video <slug>`: Dùng Pydantic kiểm tra toàn bộ `batch_XXX_out.json` (khớp 100% ID, không rỗng, không chứa ký tự cấm `[]()*_/#&` trong `tts_text`).
   * `python main.py merge-translate --video <slug>`: Gộp thành `translated_vi.json` và xuất `vi.srt`.
-  * `python main.py apply-overflow --video <slug>`: Validate `overflow_out.json` và cập nhật lại câu đã rút gọn vào `translated_vi.json`.
+  * `python main.py apply-overflow --video <slug>`: Validate `overflow_out.json` và cập nhật lại câu đã rút gọn vào `translated_vi.json` & `vi.srt`.
 
 #### JSON Schema Chuẩn (Dùng cho Pydantic Validator)
-* **Input Batch (`batch_XXX_in.json`):**
+* **Input Batch (`batches/batch_XXX_in.json`):**
 ```json
 {
   "video_context": {
-    "domain": "General / Tutorial",
+    "domain": "General / Tech Tutorial",
     "tone": "Tự nhiên, gần gũi (xưng 'mình - các bạn')",
     "glossary": {}
   },
@@ -126,74 +140,95 @@ Tách thành **2 Pass** phối hợp giữa Python (chia batch + validate bằng
     {
       "id": 12,
       "vi_text": "Câu tiếng Việt chuẩn chính tả cho file SRT.",
-      "tts_text": "Câu tiếng Việt đã chèn dấu câu ngắt nghỉ, sạch ký tự đặc biệt cho edge-tts.",
+      "tts_text": "Câu tiếng Việt đã chèn dấu câu ngắt nghỉ, sạch ký tự đặc biệt cho TTS.",
       "syllable_count": 14
     }
   ]
 }
 ```
 
-#### Nội dung 2 file Prompt mẫu (Agent tự động tạo trong thư mục `prompts/`)
-1. **File `prompts/stage3_translate.md` (Pass 1):**
-   * *Role:* Đạo diễn lồng tiếng Việt tối ưu cho `edge-tts` (`vi-VN-NamMinhNeural` / `vi-VN-HoaiMyNeural`).
-   * *Rules:* Giữ nguyên 100% `id` trong `segments` (không dịch `prev_context`/`next_context`). Số âm tiết $\le$ `max_syllables`. Dùng `,` để ngắt hơi ngắn, `.`/`?`/`!` để kết thúc câu có ngữ điệu, `...` để nhấn nhá; nếu câu dang dở nối sang `id` sau thì không đặt dấu `.` cụt. Trong `tts_text`, bỏ toàn bộ `[]()*_/#&`, đổi số/`%`/từ viết tắt sang chữ đọc được (vd: `50%` $\rightarrow$ `năm mươi phần trăm`). Chỉ trả về 1 khối JSON hợp lệ.
-2. **File `prompts/stage3_condense.md` (Pass 2 - Overflow Retry):**
-   * *Role:* Biên tập viên rút gọn thoại bị tràn giờ.
-   * *Rules:* Rút gọn `current_tts_text` sao cho số âm tiết $\le$ `target_max_syllables` nhưng vẫn giữ ý chính của `en`. Cắt bỏ từ đệm thừa ("thì", "là", "mà", "của việc", "một cách"). Giữ sạch `tts_text` không chứa ký tự cấm. Chỉ trả về 1 khối JSON hợp lệ đúng `id`.
+#### 2 file Prompt chuẩn trong thư mục `prompts/`
+1. **`prompts/stage3_translate.md` (Pass 1):** Dịch ngữ cảnh, giữ nguyên 100% `id`, số âm tiết $\le$ `max_syllables`, tối ưu dấu câu ngắt nghỉ, sạch ký tự cấm `[]()*_/#&`.
+2. **`prompts/stage3_condense.md` (Pass 2 - Overflow Retry):** Rút gọn `current_tts_text` sao cho số âm tiết $\le$ `target_max_syllables`, cắt bỏ từ đệm thừa, giữ nguyên ý chính của `en`.
 
-### Stage 4: Tổng hợp Giọng đọc Tiếng Việt (`src/stage4_tts.py`)
-* Đọc `tts_text` từ `translated_vi.json`, gọi `edge-tts` bất đồng bộ (`asyncio`) sinh từng file audio theo `id`.
-* Dùng `pydub` cắt bỏ khoảng lặng thừa ở đầu và cuối mỗi file audio (Silence Trimming).
+### Stage 4: Tổng hợp Giọng đọc Tiếng Việt Cục bộ (`src/stage4_tts.py`)
+* Sử dụng **`zeroweight-ai/ZeroTTS`** (chạy 100% offline trên CPU qua ONNX Runtime, đầu ra gốc 48kHz, không giới hạn tốc độ / không lỗi mạng).
+* Hỗ trợ **8 giọng đọc tiếng Việt tích hợp**:
+  * **Nam:** `quangminh` (mặc định), `huuduc`, `giahuy`, `tiendat`.
+  * **Nữ:** `maichi`, `baotrang`, `hamy`, `kimoanh`.
+* Dùng `pydub` cắt bỏ khoảng lặng thừa ở đầu và cuối mỗi file audio (Silence Trimming), chuẩn hóa về `44.1kHz stereo PCM_16` vào `tts_raw/seg_XXXX.wav`.
+* **Content-Hash Caching (`tts_raw/tts_manifest.json`):** Lưu checkpoint ngay sau từng câu; khi Pass 2 rút gọn 1 vài câu bị tràn, Stage 4 chỉ tổng hợp lại đúng các câu thay đổi.
 
 ### Stage 5: Thuật toán Khớp Nhịp & Ngắt Giọng (`src/stage5_sync.py`)
 1. **Gap Borrowing:** Với mỗi câu $i$, gọi $D_{\text{tts}}$ là thời lượng audio TTS, $D_{\text{orig}} = T_{\text{end}} - T_{\text{start}}$, và $G_{\text{next}} = T_{\text{start}}^{(i+1)} - T_{\text{end}}^{(i)}$. Thời lượng tối đa cho phép:
-   $$D_{\text{max}} = D_{\text{orig}} + \min(G_{\text{next}} - 0.15\text{s}, 0.8\text{s})$$
+   $$D_{\text{max}} = D_{\text{orig}} + \max\big(0,\ \min(G_{\text{next}} - 0.15\text{s},\ 0.8\text{s})\big)$$
 2. **Pitch-Preserving Time-Stretching:**
    * Nếu $D_{\text{tts}} \le D_{\text{max}}$: Giữ nguyên tốc độ $1.0\times$.
    * Nếu $D_{\text{tts}} > D_{\text{max}}$: Tính hệ số nén $R = \frac{D_{\text{tts}}}{D_{\text{max}}}$.
-     * Nếu $R \le 1.25\times$: Dùng `pyrubberband` (hoặc FFmpeg `atempo`) tăng tốc không méo giọng.
+     * Nếu $R \le 1.25\times$: Dùng `pyrubberband` (hoặc tự fallback FFmpeg `atempo`) tăng tốc không méo giọng.
      * Nếu $R > 1.25\times$ và chưa vượt `max_retries`: Đưa `id` vào `overflow_in.json` để chạy Pass 2 rút gọn câu. Nếu đã hết lượt retry, ép tốc độ tối đa $1.35\times$.
+3. Ghép toàn bộ đoạn thoại đã căn nhịp lên track trống khớp độ dài video gốc (`synced_vi_vocals.wav`) và xuất báo cáo `sync_report.json`.
 
 ### Stage 6: Hòa âm & Xuất Video (`src/stage6_mux.py`)
-* Ghép toàn bộ đoạn TTS đã sync lên track trống đúng độ dài video gốc (`synced_vi_vocals.wav`).
-* Chuẩn hóa âm lượng thoại bằng FFmpeg `loudnorm` ($-14\text{ LUFS}$).
-* Trộn `synced_vi_vocals.wav` với `no_vocals.wav` bằng `sidechaincompress` (Auto-Ducking).
-* Mux vào video gốc dùng `-c:v copy` (không render lại hình ảnh), kèm tùy chọn nhúng soft-sub `vi.srt`.
+* Chuẩn hóa âm lượng thoại `synced_vi_vocals.wav` bằng FFmpeg `loudnorm` ($-14.0\text{ LUFS}$, `TP -1.5 dB`, `LRA 11.0`).
+* Trộn thoại với `no_vocals.wav` bằng `sidechaincompress` (**Auto-Ducking**) + `alimiter=limit=0.95` chống méo tiếng (tự động hạ `-18 dB` nếu Stage 1 bật `--skip-separate`).
+* Mux vào video gốc dùng `-c:v copy` (không render lại hình ảnh), audio AAC `192k` (`vie`), nhúng soft-sub `vi.srt` (`mov_text`, `vie`), xuất `video_vidub.mp4` với `-movflags +faststart`.
+
+### Web Studio (`web/` + `frontend/`)
+* **Backend (`web/app.py`, `web/job_manager.py`):**
+  * Hàng đợi **Single-Active-Job Queue** (chạy 1 video/lần, tránh tràn VRAM GTX 1050 Ti).
+  * Tự động điều phối Stage 1 → 6 + tự động chạy vòng lặp Overflow Retry (Pass 2) qua `agy.EXE`.
+  * Streaming upload (`POST /api/upload`), SSE realtime logs (`GET /api/jobs/{id}/events`), HTTP Range video streaming (`GET /api/projects/{slug}/video`), WebVTT/SRT subtitles (`GET /api/projects/{slug}/subtitle/{lang}`), lịch sử dự án (`GET /api/projects`).
+* **Frontend (`frontend/`):** React 19 + Vite + TypeScript + Tailwind CSS v4 (dark-mode), build tĩnh vào `frontend/dist/` để FastAPI phục vụ trực tiếp.
+* **Khởi động nhanh trên Windows:** Nhấp đúp `start_web.bat` (hoặc `.\start_web` trong PowerShell) để mở `http://127.0.0.1:8000`; dùng `Ctrl+C` hoặc `stop_web.bat` để dừng hẳn server.
 
 ---
 
 ## 5. Cấu trúc Thư mục Dự án
 
 ```text
-auto-vidub/
-├── PRD_Auto_ViDub_Pipeline.md  # File đặc tả gốc này
-├── PROJECT_STATE.md            # Agent tự tạo & cập nhật tiến độ
-├── todo.md                     # Agent tự tạo checklist từng Phase
-├── main.py                     # CLI Entrypoint (Typer)
-├── config.yaml                 # Cấu hình giọng đọc, model WhisperX, ngưỡng tốc độ
-├── requirements.txt            # Thư viện Python miễn phí
+long_tieng/
+├── PRD_Auto_ViDub_Pipeline.md  # File đặc tả chuẩn này (v3.0)
+├── PROJECT_STATE.md            # Trạng thái dự án & kết quả kiểm thử thực tế
+├── todo.md                     # Checklist các Phase
+├── .env / .env.example         # Biến môi trường cục bộ
+├── .gitignore                  # Loại trừ .env, .venv, workspace/*, media nặng
+├── config.yaml                 # Cấu hình GPU, WhisperX, agy.EXE, ZeroTTS, Sync, Ducking, Web
+├── requirements.txt            # Toàn bộ thư viện Python miễn phí
+├── main.py                     # CLI Entrypoint (Typer + Rich)
+├── start_web.bat               # Launcher 1-click khởi động Web Studio
+├── stop_web.bat                # Dừng hẳn Web Studio trên cổng 8000
 ├── prompts/
 │   ├── stage3_translate.md     # Prompt Pass 1 (Dịch thuật)
 │   └── stage3_condense.md      # Prompt Pass 2 (Rút gọn câu tràn giờ)
 ├── src/
-│   ├── stage1_separate.py
-│   ├── stage2_transcribe.py
+│   ├── __init__.py
+│   ├── config.py               # Pydantic config loader & Windows-safe helpers
+│   ├── stage1_separate.py      # FFmpeg + Demucs GPU (chống tràn VRAM 4GB)
+│   ├── stage2_transcribe.py    # WhisperX GPU int8 + Forced Alignment + Smart Segmentation
 │   ├── stage3_translate.py     # Prepare, Pydantic Validate, Merge, Apply Overflow
-│   ├── stage4_tts.py
-│   ├── stage5_sync.py
-│   └── stage6_mux.py
-└── workspace/                  # Lưu file tạm, batches & output theo từng video
+│   ├── stage3_auto_agy.py      # Tự động chạy Pass 1 & Pass 2 bằng agy.EXE (3 luồng)
+│   ├── stage4_tts.py           # ZeroTTS offline 48kHz + pydub silence trimming + hash cache
+│   ├── stage5_sync.py          # Gap Borrowing + Time-Stretching + Overflow Export
+│   └── stage6_mux.py           # Loudnorm + Auto-Ducking + Mux (-c:v copy + soft-sub)
+├── web/
+│   ├── __init__.py
+│   ├── job_manager.py          # Single-active-job queue, SSE broadcaster, log capture
+│   └── app.py                  # FastAPI REST + SSE + Range stream + Static SPA
+├── frontend/                   # React + Vite + TypeScript + Tailwind CSS v4 (build -> dist/)
+├── video_demo/                 # Thư mục chứa video demo cục bộ (gitignored)
+└── workspace/                  # Lưu file tạm, batches & output theo từng video (gitignored)
 ```
 
 ---
 
-## 6. Lộ trình Triển khai & Chỉ thị cho Antigravity Agent (Execution Directive)
+## 6. Lộ trình Triển khai & Trạng thái Thực tế
 
-**CHỈ THỊ BẮT BUỘC CHO AGENT:**  
-Tuyệt đối **KHÔNG code toàn bộ dự án trong 1 lần**. Thực hiện nghiêm ngặt theo 5 Phase sau. Ở mỗi Phase: (1) Code sạch, đủ type hints; (2) Cung cấp lệnh CLI để user test ngay trên Windows; (3) Cập nhật `PROJECT_STATE.md` & `todo.md`; (4) **DỪNG LẠI** chờ user xác nhận mới làm Phase kế tiếp.
-
-* **Phase 1 — Setup & Scaffolding:** Kiểm tra `ffmpeg`, tạo `PROJECT_STATE.md`, `todo.md`, cấu trúc thư mục, `config.yaml`, `requirements.txt`, khung `main.py` và 2 file prompt trong `prompts/`.
-* **Phase 2 — Audio Separation & ASR (Stage 1 & 2):** Code `stage1_separate.py` (Demucs) và `stage2_transcribe.py` (WhisperX + Smart Segmentation). Test xuất `source.srt` trên 1 video ngắn.
-* **Phase 3 — Translation Pipeline (Stage 3):** Code `stage3_translate.py` đầy đủ 4 lệnh (`prepare-translate`, `validate-translate`, `merge-translate`, `apply-overflow`) kèm Pydantic validator. Chạy thử dịch 1 batch bằng Gemini Helium Low.
-* **Phase 4 — TTS & Sync Engine (Stage 4 & 5):** Code `stage4_tts.py` (`edge-tts` bất đồng bộ + trim silence) và `stage5_sync.py` (Gap Borrowing + Time-Stretching + xuất `overflow_in.json` khi tràn).
-* **Phase 5 — Mixing & End-to-End Test (Stage 6):** Code `stage6_mux.py` (Auto-Ducking + Mux `-c:v copy`) và chạy test trọn vẹn từ đầu đến cuối ra file `video_vidub.mp4`.
+| Phase | Nội dung | Trạng thái | Kết quả Kiểm chứng Thực tế (GTX 1050 Ti 4 GB) |
+| :--- | :--- | :--- | :--- |
+| **Phase 1** | Setup & Scaffolding (`.env`, `config.yaml`, `requirements.txt`, `prompts/`, `src/`, `main.py`, kiểm tra `ffmpeg`) | **Done** | `.venv` Python 3.12.10, FFmpeg 9.0.2, `main.py check-env` PASS |
+| **Phase 2** | Stage 1 (Demucs GPU anti-OOM) & Stage 2 (WhisperX GPU `int8` + Smart Segmentation) | **Done** | Full video 8p53s: Stage 1 **1p38s** (0 OOM), Stage 2 **2p14s** (113 segments) |
+| **Phase 3** | Stage 3 (`prepare/validate/merge/apply-overflow` + `auto-translate` bằng `agy.EXE`) | **Done** | 5/5 batch (113/113 câu) PASS Pydantic; `auto-translate` 8/8 PASS trong 21s |
+| **Phase 4** | Stage 4 (**ZeroTTS offline 48kHz**) & Stage 5 (Gap Borrowing + Time-Stretching + Overflow Retry) | **Done** | 113/113 câu ZeroTTS (`quangminh`) 0 lỗi; **113/113 câu đạt `1.00x`** (0 overflow) |
+| **Phase 5** | Stage 6 (Loudnorm + Auto-Ducking + Mux `-c:v copy` + soft-sub) & Full End-to-End Test | **Done** | Xuất `video_vidub.mp4` (`88.47 MB`, `533.30s`, H.264 + AAC `vie` + soft-sub) trong 51s |
+| **Phase 6** | **Auto-ViDub Web Studio** (FastAPI + React/Vite/Tailwind SPA + `agy.EXE` auto + `start_web.bat`) | **Done** | Build `frontend/dist/` 3.09s (0 lỗi TS); kiểm thử live `http://127.0.0.1:8000` PASS |

@@ -12,22 +12,30 @@
 - [x] Tạo `PROJECT_STATE.md` và `todo.md`
 
 ## Phase 2 — Audio Separation & ASR (Stage 1 & 2)
-- [x] Cài đặt `torch`, `torchaudio`, `ffmpeg-python`, `soundfile`, `demucs`, `whisperx` vào `.venv`
-- [x] Triển khai `src/stage1_separate.py` (tách WAV 44.1kHz stereo + `demucs htdemucs` + `--skip-separate` + CUDA→CPU fallback + checkpoint)
-- [x] Triển khai `src/stage2_transcribe.py` (WhisperX + VAD + `whisperx.align()` + Smart Segmentation + CPU `int8` fallback + checkpoint)
-- [x] Chạy test tạo `source.json` & `source.srt` trên clip 30 giây (`workspace/test_clip_30s/`) và kiểm thử resumable checkpoint
+- [x] Cài đặt `torch==2.6.0+cu124`, `torchaudio==2.6.0+cu124`, `torchvision==0.21.0+cu124` (hỗ trợ gốc GTX 1050 Ti `sm_61`), `ffmpeg-python`, `soundfile`, `demucs`, `whisperx`
+- [x] Triển khai `src/stage1_separate.py` (WAV 44.1kHz stereo + `demucs htdemucs` GPU anti-OOM `--segment 5 → 4 → 3 → CPU` + `--skip-separate` + checkpoint)
+- [x] Triển khai `src/stage2_transcribe.py` (WhisperX GPU `cuda int8` + `batch_size <= 2` chống WDDM thrashing + `whisperx.align()` + Smart Segmentation + CPU fallback)
+- [x] Kiểm thử xuất `source.json` & `source.srt` trên clip 30s (`test_clip_30s`) và full video demo 8p53s (113 segments)
 
 ## Phase 3 — Translation Pipeline (Stage 3)
-- [x] Triển khai `src/stage3_translate.py` với Pydantic validator
-- [x] Hoàn thiện 4 lệnh CLI: `prepare-translate`, `validate-translate`, `merge-translate`, `apply-overflow`
-- [x] Chạy thử dịch `batch_001_in.json` bằng Google Gemini (Helium Low), validate PASS 8/8 và merge ra `translated_vi.json` & `vi.srt`
+- [x] Triển khai `src/stage3_translate.py` với Pydantic validator (`prepare-translate`, `validate-translate`, `merge-translate`, `apply-overflow`)
+- [x] Triển khai `src/stage3_auto_agy.py` và lệnh CLI `auto-translate` (gọi `agy.EXE` song song 3 luồng cho Pass 1 & Pass 2 kèm auto-retry)
+- [x] Chạy dịch thành công 5/5 batch (113/113 segments) cho full video demo và test `auto-translate` PASS 8/8 trên `test_clip_30s`
 
 ## Phase 4 — TTS & Sync Engine (Stage 4 & 5)
-- [x] Cài đặt `edge-tts`, `pydub`, `pyrubberband` (fallback FFmpeg `atempo`) vào `.venv`
-- [x] Triển khai `src/stage4_tts.py` (async `edge-tts` + `pydub` silence trimming + content-hash cache)
-- [x] Triển khai `src/stage5_sync.py` (Gap Borrowing + Time-Stretching + xuất `overflow_in.json` khi $R > 1.25\times$ + ghép `synced_vi_vocals.wav`)
-- [x] Kiểm thử trọn vẹn vòng lặp Overflow Retry (Pass 2) trên ID 8 bằng Gemini Helium Low → `apply-overflow` → `tts` → `sync --force` (đạt 8/8 `1.00x`, 0 overflow)
+- [x] Chuyển đổi Stage 4 sang **`zeroweight-ai/ZeroTTS`** (100% offline 48kHz, 8 giọng Việt, thay thế `edge-tts` bị rate-limit `close code 1006`) + `pydub` silence trimming + content-hash cache (`tts_manifest.json`)
+- [x] Triển khai `src/stage5_sync.py` (Gap Borrowing + `pyrubberband`/FFmpeg `atempo` + xuất `overflow_in.json` khi $R > 1.25\times$ + ghép `synced_vi_vocals.wav`)
+- [x] Kiểm thử trọn vẹn vòng lặp Overflow Retry (Pass 2) trên `test_clip_30s` và chạy ZeroTTS + Sync trên full video demo (113/113 segments đạt `1.00x`, 0 overflow)
 
 ## Phase 5 — Mixing & End-to-End Test (Stage 6)
-- [x] Triển khai `src/stage6_mux.py` (`loudnorm -14 LUFS`, `sidechaincompress` Auto-Ducking, mux `-c:v copy` + soft-sub `vi.srt`)
-- [x] Chạy test End-to-End xuất `workspace/test_clip_30s/video_vidub.mp4` và kiểm chứng đầy đủ 3 stream (H.264 + AAC `vie` + `mov_text` `vie`) bằng `ffprobe`
+- [x] Triển khai `src/stage6_mux.py` (`loudnorm -14.0 LUFS`, `sidechaincompress` Auto-Ducking, `alimiter`, mux `-c:v copy` + soft-sub `vi.srt`)
+- [x] Xuất và kiểm chứng thành công full video demo `video_vidub.mp4` (`88.47 MB`, `533.30s`, H.264 + AAC `vie` + `mov_text` `vie`) bằng `ffprobe`
+
+## Phase 6 — Auto-ViDub Web Studio (1-Click Full-Auto)
+- [x] Cài đặt `fastapi`, `uvicorn[standard]`, `python-multipart` vào `.venv`
+- [x] Triển khai `web/job_manager.py` (Single-Active-Job Queue bảo vệ VRAM 4 GB, SSE log broadcaster, Cancel, Resumable `start_from_stage`, tự chạy Pass 2 Overflow Loop)
+- [x] Triển khai `web/app.py` (REST API, SSE, streaming upload, HTTP Range video streaming, WebVTT/SRT subtitles, serve tĩnh `frontend/dist/`)
+- [x] Xây dựng và build Frontend React 19 + Vite + TypeScript + Tailwind CSS v4 (`frontend/` → `frontend/dist/`)
+- [x] Tạo launcher 1-click `start_web.bat` (tự dọn cổng 8000 cũ + mở trình duyệt) và `stop_web.bat`
+- [x] Kiểm thử live giao diện Web Studio tại `http://127.0.0.1:8000` (HTTP 200 tất cả API, 0 lỗi console, xem trước & tải video mượt)
+- [x] Cập nhật đồng bộ toàn bộ tài liệu (`PRD_Auto_ViDub_Pipeline.md` v3.0, `PROJECT_STATE.md`, `README.md`, `todo.md`)

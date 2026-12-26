@@ -45,6 +45,13 @@ stage3_translate:
   next_context_size: 2
   max_retries: 2
   forbidden_tts_chars: "[]()*_/#&"
+  # Tự động chạy Stage 3 không cần API key bằng agy.EXE
+  agy_bin: "agy.EXE"
+  agy_effort: "low"
+  agy_model: ""
+  agy_concurrency: 3
+  agy_timeout_sec: 180
+  agy_max_retries: 2
   default_context:
     domain: "General / Tech Tutorial"
     tone: "Tự nhiên, gần gũi (xưng 'mình - các bạn')"
@@ -83,3 +90,7 @@ stage6_mux:
   ducking_attack_ms: 20
   ducking_release_ms: 250
   embed_soft_sub: true
+
+web:
+  host: "127.0.0.1"
+  port: 8000

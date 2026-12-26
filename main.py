@@ -21,6 +21,7 @@ from src.config import (
 )
 from src.stage1_separate import run_stage1
 from src.stage2_transcribe import run_stage2
+from src.stage3_auto_agy import translate_all_batches_with_agy
 from src.stage3_translate import (
     apply_overflow,
     merge_translate,
@@ -237,6 +238,38 @@ def cmd_apply_overflow(
         apply_overflow(ws, cfg)
     except NotImplementedError as exc:
         _handle_not_implemented(exc)
+
+
+@app.command("auto-translate")
+def cmd_auto_translate(
+    video: str = typer.Option(..., "--video", "-v", help="Video slug trong thư mục workspace/."),
+    force: bool = typer.Option(False, "--force", help="Dịch lại kể cả khi đã có batch_XXX_out.json."),
+) -> None:
+    """[Stage 3] Tự động dịch toàn bộ batch bằng agy.EXE (chạy song song, không cần API key)."""
+    cfg = load_config()
+    ws = get_video_workspace(cfg, video)
+    translate_all_batches_with_agy(ws, cfg, force=force)
+
+
+@app.command("web")
+def cmd_web(
+    host: Optional[str] = typer.Option(None, "--host", help="Địa chỉ lắng nghe (mặc định 127.0.0.1)."),
+    port: Optional[int] = typer.Option(None, "--port", help="Cổng HTTP (mặc định 8000)."),
+) -> None:
+    """Khởi chạy giao diện Web Studio (FastAPI + React SPA)."""
+    import uvicorn
+
+    cfg = load_config()
+    bind_host = host or cfg.web.host
+    bind_port = port or cfg.web.port
+    console.print(
+        Panel.fit(
+            f"Auto-ViDub Web Studio đang chạy tại: [bold cyan]http://{bind_host}:{bind_port}[/bold cyan]\n"
+            f"Nhấn [bold]Ctrl+C[/bold] để dừng server.",
+            title="Web Studio",
+        )
+    )
+    uvicorn.run("web.app:app", host=bind_host, port=bind_port, reload=False)
 
 
 @app.command("tts")

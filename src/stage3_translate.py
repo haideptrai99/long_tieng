@@ -155,6 +155,7 @@ def prepare_translate(
     *,
     batch_size: int | None = None,
     force: bool = False,
+    context_override: dict[str, Any] | None = None,
 ) -> list[Path]:
     """Split source.json into batch_XXX_in.json files with sliding-window context."""
     source_json = workspace_dir / "source.json"
@@ -191,6 +192,13 @@ def prepare_translate(
     prev_n = s3.prev_context_size
     next_n = s3.next_context_size
     video_context = s3.default_context.model_dump()
+    if context_override:
+        if context_override.get("domain"):
+            video_context["domain"] = str(context_override["domain"])
+        if context_override.get("tone"):
+            video_context["tone"] = str(context_override["tone"])
+        if isinstance(context_override.get("glossary"), dict):
+            video_context["glossary"] = dict(context_override["glossary"])
 
     created: list[Path] = []
     total = len(segments)
