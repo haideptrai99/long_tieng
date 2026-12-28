@@ -1,8 +1,8 @@
 # Product Requirements Document (PRD): Auto-ViDub Web Studio
 
-**Phiên bản:** 1.0 (Production-Verified Web Spec)  
-**Liên kết tài liệu gốc:** [PRD_Auto_ViDub_Pipeline.md](PRD_Auto_ViDub_Pipeline.md) (v3.0)  
-**Môi trường vận hành:** Windows 10/11 (Localhost `http://127.0.0.1:8000`) · Python 3.12+ · Node.js 20+ · NVIDIA GTX 1050 Ti (4 GB VRAM)  
+**Phiên bản:** 1.1 (Production-Verified Web Spec + ZeroTTS GPU/Batch Controls)  
+**Liên kết tài liệu gốc:** [PRD_Auto_ViDub_Pipeline.md](PRD_Auto_ViDub_Pipeline.md) (v3.1)  
+**Môi trường vận hành:** Windows 10/11 (Localhost `http://127.0.0.1:8001` trên worktree `feat/zerotts-gpu` / `8000` trên `main`) · Python 3.12+ · Node.js 20+ · NVIDIA GTX 1050 Ti (4 GB VRAM)  
 **Mục tiêu cốt lõi:** Cung cấp giao diện Web cục bộ hiện đại cho phép người dùng **kéo-thả hoặc chọn file video, tùy chỉnh giọng đọc & ngữ cảnh, rồi bấm 1 nút duy nhất** để chạy tự động toàn bộ 6 stage của Auto-ViDub Pipeline cho đến khi xuất ra `video_vidub.mp4` + `vi.srt` — hoàn toàn **0 API trả phí** nhờ `agy.EXE` và **ZeroTTS Offline**.
 
 ---
@@ -25,7 +25,7 @@
 | **Backend API** | **FastAPI**, **Uvicorn**, `python-multipart` | REST API, Server-Sent Events (SSE), streaming upload, HTTP Range video streaming, serve SPA tĩnh. |
 | **Job Orchestrator** | `web/job_manager.py` (`threading` + `queue.Queue` + `asyncio`) | Hàng đợi 1 job/lần, điều phối Stage 1 → 6 + tự động vòng lặp Overflow Retry (≤ 2 vòng), bắt `stdout/stderr` đẩy vào SSE. |
 | **Stage 3 Auto Engine** | `src/stage3_auto_agy.py` (`subprocess` + `ThreadPoolExecutor`) | Gọi `agy.EXE -p ... --effort low --disable-slash-commands --output-format text` song song 3 luồng + Pydantic validator + auto-retry. |
-| **Windows Launchers** | `start_web.bat`, `stop_web.bat`, `main.py web` | Khởi động 1-click (tự dọn tiến trình cũ trên cổng `8000` & tự mở trình duyệt) và dừng hẳn server. |
+| **Windows Launchers** | `start_web.bat`, `stop_web.bat`, `main.py web` | Khởi động 1-click (mặc định cổng `8001` trong worktree `feat/zerotts-gpu`, hỗ trợ đổi `PORT`, tự dọn tiến trình cũ & tự mở trình duyệt) và dừng hẳn server. |
 
 ```mermaid
 flowchart LR
@@ -59,6 +59,9 @@ flowchart LR
 * **Chọn giọng đọc ZeroTTS (8 giọng cục bộ 48kHz):**
   * Nam: `quangminh`, `huuduc`, `giahuy`, `tiendat`.
   * Nữ: `maichi`, `baotrang`, `hamy`, `kimoanh`.
+* **Cấu hình tăng tốc ZeroTTS (Stage 4):**
+  * **Thiết bị ZeroTTS (`tts_device`):** `Auto (Ưu tiên GPU, tự fallback CPU)` / `GPU (PyTorch CUDA)` / `CPU (ONNX Runtime)`.
+  * **Batch size GPU (`tts_batch_size`):** `1 / 2 / 4 / 8 (Khuyến nghị GTX 1050 Ti 4 GB) / 16` cho `synthesize_batch` (tự động disable khi chọn `CPU`).
 * **Chế độ Resumable (`Chạy từ Stage`):** Chọn bắt đầu từ Stage `1` đến `6` (ví dụ chọn Stage `4` để đổi giọng đọc và giữ nguyên kết quả tách giọng + dịch thuật đã làm).
 * **Tùy chọn nhanh (Toggles):**
   * Tách giọng & giữ nhạc nền (`Demucs GPU` — tắt tương đương `--skip-separate`).
@@ -115,8 +118,8 @@ flowchart LR
 ## 5. Yêu cầu Phi chức năng & Vận hành (NFRs)
 
 * **Quản lý tiến trình trên Windows:**
-  * `start_web.bat` tự kiểm tra `netstat -ano` trên cổng `8000` và `taskkill /F /T` tiến trình cũ trước khi khởi chạy server mới, tránh lỗi xung đột cổng.
-  * `stop_web.bat` dừng sạch tiến trình server đang giữ cổng `8000` chỉ với 1 lần nhấp đúp.
+  * `start_web.bat` tự kiểm tra `Get-NetTCPConnection` trên cổng `%PORT%` (mặc định `8001` trong worktree `feat/zerotts-gpu`, cho phép ghi đè qua biến môi trường `PORT`) và dừng tiến trình cũ trước khi khởi chạy server mới, tránh xung đột với cổng `8000` của `main`.
+  * `stop_web.bat` dừng sạch tiến trình server đang giữ cổng `%PORT%` (hoặc cổng truyền qua tham số đầu tiên) chỉ với 1 lần nhấp đúp.
 * **An toàn bộ nhớ:** Upload ghi thẳng ra đĩa theo từng chunk 1 MB; danh sách log trong RAM giới hạn tối đa 1000 dòng/job.
 * **Tự phục hồi lỗi Stage 3:** Nếu `agy.EXE` trả về JSON sai schema hoặc thiếu ID, `stage3_auto_agy.py` tự động gửi kèm danh sách lỗi Pydantic để `agy.EXE` sửa lại (tối đa 2 lần retry/batch).
 
@@ -154,7 +157,8 @@ long_tieng/
 - [x] `cd frontend; npm run build` (`tsc -b && vite build`) thành công không lỗi TypeScript, sinh ra `frontend/dist/`.
 - [x] Truy cập `http://127.0.0.1:8000`: toàn bộ API (`/api/config`, `/api/demo-videos`, `/api/projects`, `/api/jobs`) trả HTTP `200`, 0 lỗi console.
 - [x] Trình phát `<video>` tải mượt `video_vidub.mp4` (`206 Partial Content`) kèm phụ đề tiếng Việt WebVTT và nút tải file hoạt động chính xác.
-- [x] `start_web.bat` & `stop_web.bat` khởi động và dừng sạch server trên cổng `8000` trên Windows.
+- [x] `start_web.bat` & `stop_web.bat` khởi động và dừng sạch server trên cổng cấu hình (`8001` trên worktree `feat/zerotts-gpu`, chuẩn CRLF) trên Windows.
+- [x] `GET /api/config` trả về `defaults.tts_device = "auto"`, `defaults.tts_batch_size = 8`; `JobCreateRequest` và `UploadConfigCard` truyền chuẩn xuống Stage 4 GPU/Batch.
 
 ---
 

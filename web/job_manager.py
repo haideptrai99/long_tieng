@@ -57,6 +57,8 @@ STAGE_LABELS: list[tuple[int, str]] = [
 class JobCreateRequest(BaseModel):
     video_path: str = Field(..., min_length=1)
     voice: str = "quangminh"
+    tts_device: str = "auto"
+    tts_batch_size: int = Field(default=8, ge=1, le=64)
     skip_separate: bool = False
     embed_sub: bool = True
     force: bool = False
@@ -110,6 +112,8 @@ class JobRecord:
             "video_name": self.video_name,
             "video_path": str(self.video_path),
             "voice": self.request.voice,
+            "tts_device": self.request.tts_device,
+            "tts_batch_size": self.request.tts_batch_size,
             "skip_separate": self.request.skip_separate,
             "embed_sub": self.request.embed_sub,
             "start_from_stage": self.request.start_from_stage,
@@ -410,6 +414,8 @@ class JobManager:
                                 ws,
                                 cfg,
                                 voice=req.voice,
+                                device=req.tts_device,
+                                batch_size=req.tts_batch_size,
                                 force=(_force_for(4) and ov_round == 0),
                             )
                             self._set_stage(job, 4, "done", duration_sec=time.perf_counter() - t0)

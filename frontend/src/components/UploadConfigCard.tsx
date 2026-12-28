@@ -41,6 +41,8 @@ export function UploadConfigCard({
   const [error, setError] = useState<string | null>(null);
 
   const [voice, setVoice] = useState(config.defaults.voice);
+  const [ttsDevice, setTtsDevice] = useState(config.defaults.tts_device || "auto");
+  const [ttsBatchSize, setTtsBatchSize] = useState(config.defaults.tts_batch_size || 8);
   const [skipSeparate, setSkipSeparate] = useState(config.defaults.skip_separate);
   const [embedSub, setEmbedSub] = useState(config.defaults.embed_sub);
   const [force, setForce] = useState(false);
@@ -82,6 +84,8 @@ export function UploadConfigCard({
       await onStartJob({
         video_path: selectedPath,
         voice,
+        tts_device: ttsDevice,
+        tts_batch_size: ttsDevice === "cpu" ? 1 : ttsBatchSize,
         skip_separate: skipSeparate,
         embed_sub: embedSub,
         force,
@@ -220,6 +224,39 @@ export function UploadConfigCard({
             <option value={4}>Stage 4 — Đổi giọng đọc ZeroTTS</option>
             <option value={5}>Stage 5 — Khớp nhịp Sync Engine</option>
             <option value={6}>Stage 6 — Chỉ hòa âm & xuất MP4</option>
+          </select>
+        </div>
+
+        <div>
+          <label className="mb-1 block text-xs font-medium text-slate-400">
+            Thiết bị ZeroTTS (Stage 4)
+          </label>
+          <select
+            value={ttsDevice}
+            onChange={(e) => setTtsDevice(e.target.value)}
+            className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 focus:border-indigo-500 focus:outline-none"
+          >
+            <option value="auto">Auto (Ưu tiên GPU, tự fallback CPU)</option>
+            <option value="cuda">GPU (PyTorch CUDA)</option>
+            <option value="cpu">CPU (ONNX Runtime)</option>
+          </select>
+        </div>
+
+        <div>
+          <label className="mb-1 block text-xs font-medium text-slate-400">
+            Batch size ZeroTTS (GPU Many texts at once)
+          </label>
+          <select
+            value={ttsBatchSize}
+            disabled={ttsDevice === "cpu"}
+            onChange={(e) => setTtsBatchSize(Number(e.target.value))}
+            className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 focus:border-indigo-500 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <option value={1}>1 (Từng câu, tốn ít VRAM nhất)</option>
+            <option value={2}>2 (An toàn VRAM thấp)</option>
+            <option value={4}>4 (Nhanh & nhẹ VRAM)</option>
+            <option value={8}>8 (Khuyến nghị GTX 1050 Ti 4GB)</option>
+            <option value={16}>16 (~2.8 GB VRAM, tự hạ nếu OOM)</option>
           </select>
         </div>
       </div>

@@ -70,6 +70,8 @@ def api_get_config() -> dict[str, Any]:
         "voices": ZEROTTS_VOICES,
         "defaults": {
             "voice": cfg.stage4_tts.voice,
+            "tts_device": cfg.stage4_tts.device,
+            "tts_batch_size": cfg.stage4_tts.batch_size,
             "skip_separate": False,
             "embed_sub": cfg.stage6_mux.embed_soft_sub,
             "domain": cfg.stage3_translate.default_context.domain,

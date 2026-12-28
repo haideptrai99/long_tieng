@@ -62,9 +62,15 @@ stage3_translate:
     glossary: {}
 
 stage4_tts:
-  # ZeroTTS local ONNX (zeroweight-ai/ZeroTTS) — chạy 100% offline trên CPU, không rate-limit
+  # ZeroTTS local (zeroweight-ai/ZeroTTS) — PyTorch GPU (auto/cuda) + synthesize_batch, fallback ONNX CPU
   # Giọng nam: quangminh, huuduc, giahuy, tiendat | Giọng nữ: maichi, baotrang, hamy, kimoanh
   model_id: "zeroweight-ai/ZeroTTS"
+  # "auto": ưu tiên CUDA nếu có GPU; "cuda": chạy PyTorch GPU; "cpu": chạy ONNX CPU
+  device: "auto"
+  # Số câu sinh song song bằng synthesize_batch trên GPU (chỉ dùng khi cfg_scale <= 1.0)
+  # Với GTX 1050 Ti (4GB VRAM), batch_size=8 là điểm cân bằng an toàn (tự hạ 8 -> 4 -> 2 -> 1 -> CPU nếu OOM)
+  batch_size: 8
+  gpu_fallback_batches: [8, 4, 2, 1]
   voice: "quangminh"
   cfg_scale: 1.0
   audio_temperature: 0.8

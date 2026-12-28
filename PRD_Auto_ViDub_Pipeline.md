@@ -1,6 +1,6 @@
 # Product Requirements Document (PRD): Auto-ViDub Pipeline (All-in-One + Web Studio)
 
-**Phiên bản:** 3.0 (Production-Verified Spec — GTX 1050 Ti GPU + ZeroTTS Offline + Web Studio)  
+**Phiên bản:** 3.1 (Production-Verified Spec — GTX 1050 Ti GPU + ZeroTTS 0.3.0 GPU/Batch + Web Studio)  
 **Vai trò thiết kế:** Principal Architect  
 **Môi trường phát triển mục tiêu:** Google Antigravity (Agentic IDE) + Windows (Python 3.12+, Node.js 24+, NVIDIA GTX 1050 Ti 4 GB VRAM)  
 **Mục tiêu cốt lõi:** Xây dựng hệ thống tự động hóa hoàn toàn quy trình từ Video gốc $\rightarrow$ Tách nền/Giọng nói (GPU) $\rightarrow$ Tạo SRT chuẩn dấu câu & timestamp (GPU) $\rightarrow$ Dịch thuật ngữ cảnh & căn chỉnh độ dài tự động bằng **Google Gemini / `agy.EXE`** $\rightarrow$ Lồng tiếng Việt tự nhiên 100% offline bằng **ZeroTTS** $\rightarrow$ Khớp nhịp & Hòa âm Auto-Ducking xuất `video_vidub.mp4`, hỗ trợ cả **CLI** lẫn **Web Studio 1-Click Auto** bằng 100% thư viện miễn phí.
@@ -32,7 +32,7 @@ Mọi code trong dự án tuân thủ 4 nguyên tắc cốt lõi:
 | **Stage 1: Separation** | Tách giọng & Nhạc nền | **`facebookresearch/demucs`** (`htdemucs`, `torch 2.6.0+cu124`) | Tách Vocal và BGM/SFX sắc nét, chạy GPU 4 GB VRAM với `--segment` chống OOM. |
 | **Stage 2: ASR & Align** | Speech-to-Text + Dấu câu | **`m-bain/whisperX`** (`faster-whisper` `medium` `int8`) | Nhanh gấp $4\times$, căn chỉnh timestamp từng mili-giây, tự phục hồi dấu câu. |
 | **Stage 3: Translation** | Dịch ngữ cảnh & Căn nhịp | **Google Gemini (Helium Low)** @ Antigravity / **`agy.EXE`** | Chạy tự động song song 3 luồng không cần API key, kiểm duyệt chặt bằng Pydantic. |
-| **Stage 4: TTS** | Giọng đọc Tiếng Việt | **`zeroweight-ai/ZeroTTS`** (ONNX Runtime, 48kHz Offline) | **100% offline cục bộ**, 0 rate-limit, 8 giọng Nam/Nữ tự nhiên, đọc tốt từ tiếng Anh xen kẽ. *(Đã thay thế `edge-tts` do lỗi server rate-limit `close code 1006`)* |
+| **Stage 4: TTS** | Giọng đọc Tiếng Việt | **`zeroweight-ai/ZeroTTS` 0.3.0** (PyTorch GPU `model.safetensors` + `synthesize_batch`, fallback ONNX CPU, 48kHz Offline) | **100% offline cục bộ**, 0 rate-limit, 8 giọng Nam/Nữ tự nhiên, tăng tốc **~16×** bằng GPU batch trên GTX 1050 Ti, đọc tốt từ tiếng Anh xen kẽ. |
 | **Stage 5: Sync Engine** | Khớp nhịp & Co giãn tốc độ | **`pyrubberband`** (tự fallback **FFmpeg `atempo`**) + `pydub` + `soundfile` | Co giãn thời lượng giữ nguyên cao độ (pitch-preserving) + Gap Borrowing. |
 | **Stage 6: Mixing** | Hòa âm & Xuất Video | **FFmpeg** (`loudnorm` + `sidechaincompress` + `alimiter`) | Tự động giảm nhạc nền (Auto-Ducking) khi có thoại, mux `-c:v copy` + soft-sub `vi.srt`. |
 | **Web Studio** | Giao diện 1-Click Auto | **FastAPI + Uvicorn** (SSE, Range stream) + **React 19 + Vite + Tailwind CSS v4** | Build tĩnh vào `frontend/dist/`, khởi động 1 lệnh duy nhất (`start_web.bat` / `main.py web`). |
@@ -154,13 +154,15 @@ Tách thành **2 Pass** phối hợp giữa Python (chia batch + validate bằng
 2. **`prompts/stage3_condense.md` (Pass 2 - Overflow Retry):** Rút gọn `current_tts_text` sao cho số âm tiết $\le$ `target_max_syllables`, cắt bỏ từ đệm thừa, giữ nguyên ý chính của `en`.
 
 ### Stage 4: Tổng hợp Giọng đọc Tiếng Việt Cục bộ (`src/stage4_tts.py`)
-* Sử dụng **`zeroweight-ai/ZeroTTS`** (chạy 100% offline trên CPU qua ONNX Runtime, đầu ra gốc 48kHz, giới hạn `intra_op_num_threads` theo `max_cpu_percent`, không giới hạn tốc độ / không lỗi mạng).
+* Sử dụng **`zeroweight-ai/ZeroTTS` 0.3.0** (`vendor/ZeroTTS`, 100% offline, đầu ra gốc 48kHz, không giới hạn tốc độ / không lỗi mạng):
+  * **Chế độ GPU PyTorch (`device: "auto" | "cuda"`, `model.safetensors`):** Hỗ trợ **`synthesize_batch` ("Many texts at once")** sinh song song nhiều câu trong 1 CUDA graph replay (chỉ kích hoạt khi `cfg_scale <= 1.0`). Mặc định `batch_size: 8` tối ưu cho GTX 1050 Ti 4 GB VRAM, tự dọn CUDA cache trước/sau Stage 4 và tự động hạ bậc **`8 → 4 → 2 → 1 → CPU ONNX`** nếu gặp CUDA OOM hoặc lỗi GPU.
+  * **Chế độ CPU ONNX (`device: "cpu"`):** Chạy ONNX Runtime với `intra_op_num_threads` giới hạn theo `max_cpu_percent`.
 * Tự động tiền xử lý văn bản bằng **`zerotts.normalize_vi_text()`** trước khi tổng hợp giọng nói (mở rộng chính xác ngày tháng, giờ, số, phần trăm, phân số và từ viết tắt sang tiếng Việt nói chuẩn).
 * Hỗ trợ **8 giọng đọc tiếng Việt tích hợp**:
   * **Nam:** `quangminh` (mặc định), `huuduc`, `giahuy`, `tiendat`.
   * **Nữ:** `maichi`, `baotrang`, `hamy`, `kimoanh`.
 * Dùng `pydub` cắt bỏ khoảng lặng thừa ở đầu và cuối mỗi file audio (Silence Trimming), chuẩn hóa về `44.1kHz stereo PCM_16` vào `tts_raw/seg_XXXX.wav`.
-* **Content-Hash Caching (`tts_raw/tts_manifest.json`):** Lưu checkpoint ngay sau từng câu; khi Pass 2 rút gọn 1 vài câu bị tràn, Stage 4 chỉ tổng hợp lại đúng các câu thay đổi.
+* **Content-Hash Caching (`tts_raw/tts_manifest.json`):** Lưu checkpoint ngay sau từng macro-chunk/câu (kèm `device`, `batch_size`, `normalized_text`); khi Pass 2 rút gọn 1 vài câu bị tràn, Stage 4 chỉ tổng hợp lại đúng các câu thay đổi.
 
 ### Stage 5: Thuật toán Khớp Nhịp & Ngắt Giọng (`src/stage5_sync.py`)
 1. **Gap Borrowing:** Với mỗi câu $i$, gọi $D_{\text{tts}}$ là thời lượng audio TTS, $D_{\text{orig}} = T_{\text{end}} - T_{\text{start}}$, và $G_{\text{next}} = T_{\text{start}}^{(i+1)} - T_{\text{end}}^{(i)}$. Thời lượng tối đa cho phép:
@@ -183,7 +185,7 @@ Tách thành **2 Pass** phối hợp giữa Python (chia batch + validate bằng
   * Tự động điều phối Stage 1 → 6 + tự động chạy vòng lặp Overflow Retry (Pass 2) qua `agy.EXE`.
   * Streaming upload (`POST /api/upload`), SSE realtime logs (`GET /api/jobs/{id}/events`), HTTP Range video streaming (`GET /api/projects/{slug}/video`), WebVTT/SRT subtitles (`GET /api/projects/{slug}/subtitle/{lang}`), lịch sử dự án (`GET /api/projects`).
 * **Frontend (`frontend/`):** React 19 + Vite + TypeScript + Tailwind CSS v4 (dark-mode), build tĩnh vào `frontend/dist/` để FastAPI phục vụ trực tiếp.
-* **Khởi động nhanh trên Windows:** Nhấp đúp `start_web.bat` (hoặc `.\start_web` trong PowerShell) để mở `http://127.0.0.1:8000`; dùng `Ctrl+C` hoặc `stop_web.bat` để dừng hẳn server.
+* **Khởi động nhanh trên Windows:** Nhấp đúp `start_web.bat` (hoặc `.\start_web` trong PowerShell) để mở `http://127.0.0.1:8001` (worktree `feat/zerotts-gpu`, đổi được qua biến `PORT`); dùng `Ctrl+C` hoặc `stop_web.bat` để dừng hẳn server.
 
 ---
 
@@ -234,4 +236,5 @@ long_tieng/
 | **Phase 3** | Stage 3 (`prepare/validate/merge/apply-overflow` + `auto-translate` bằng `agy.EXE`) | **Done** | 5/5 batch (113/113 câu) PASS Pydantic; `auto-translate` 8/8 PASS trong 21s |
 | **Phase 4** | Stage 4 (**ZeroTTS offline 48kHz**) & Stage 5 (Gap Borrowing + Time-Stretching + Overflow Retry) | **Done** | 113/113 câu ZeroTTS (`quangminh`) 0 lỗi; **113/113 câu đạt `1.00x`** (0 overflow) |
 | **Phase 5** | Stage 6 (Loudnorm + Auto-Ducking + Mux `-c:v copy` + soft-sub) & Full End-to-End Test | **Done** | Xuất `video_vidub.mp4` (`88.47 MB`, `533.30s`, H.264 + AAC `vie` + soft-sub) trong 51s |
-| **Phase 6** | **Auto-ViDub Web Studio** (FastAPI + React/Vite/Tailwind SPA + `agy.EXE` auto + `start_web.bat`) | **Done** | Build `frontend/dist/` 3.09s (0 lỗi TS); kiểm thử live `http://127.0.0.1:8000` PASS |
+| **Phase 6** | **Auto-ViDub Web Studio** (FastAPI + React/Vite/Tailwind SPA + `agy.EXE` auto + `start_web.bat`) | **Done** | Build `frontend/dist/` (0 lỗi TS); kiểm thử live PASS |
+| **Phase 7** | **ZeroTTS 0.3.0 GPU + `synthesize_batch`** (`vendor/ZeroTTS`, OOM fallback `8→4→2→1→CPU`, Web UI controls) | **Done** | GTX 1050 Ti (`test_clip_30s`, 8 câu): GPU `batch=8` ~3s synthesis (8.2s tổng) vs CPU ~49s synthesis (~16× nhanh hơn), 0 OOM |

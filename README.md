@@ -11,7 +11,7 @@ Hệ thống tự động hóa hoàn toàn quy trình **lồng tiếng Việt ch
 - **Web Studio 1-Click Auto:** Giao diện web cục bộ (FastAPI + React/Vite/Tailwind) cho phép kéo-thả video, chọn giọng đọc, xem tiến trình 6 Stage + Live Log (SSE), xem trước & tải `video_vidub.mp4` + `vi.srt` ngay trên trình duyệt.
 - **Tối ưu GPU 4 GB VRAM (GTX 1050 Ti):** Chống tràn VRAM cho Demucs (`--segment 5` với fallback `5 → 4 → 3 → CPU`) và WhisperX (`cuda int8`, `batch_size <= 2`, chống Windows WDDM thrashing), kèm hàng đợi chạy 1 video/lần.
 - **Dịch thuật tự động không cần API trả phí:** Tự động gọi `agy.EXE` chạy song song 3 luồng cho Pass 1 (dịch batch) & Pass 2 (rút gọn câu tràn giờ), kiểm duyệt chặt bằng Pydantic.
-- **ZeroTTS Offline 48kHz (`zeroweight-ai/ZeroTTS`):** Chạy 100% trên máy không lo rate-limit, tích hợp sẵn **8 giọng Việt**:
+- **ZeroTTS 0.3.0 Offline 48kHz — GPU PyTorch + Batching (`zeroweight-ai/ZeroTTS`):** Chạy 100% trên máy không lo rate-limit, hỗ trợ **GPU PyTorch (`device="auto"/"cuda"`) + `synthesize_batch` ("Many texts at once", mặc định `batch_size=8`, nhanh gấp ~16× CPU trên GTX 1050 Ti)**, tự động fallback OOM (`8 → 4 → 2 → 1 → CPU ONNX`), tích hợp sẵn **8 giọng Việt**:
   - **Nam:** `quangminh` (mặc định), `huuduc`, `giahuy`, `tiendat`
   - **Nữ:** `maichi`, `baotrang`, `hamy`, `kimoanh`
 - **Resumable Checkpoints:** Lưu đầy đủ checkpoint từng stage vào `workspace/<video_slug>/`; dễ dàng chạy lại từ bất kỳ stage nào (ví dụ chỉ đổi giọng đọc từ Stage 4 mà không phải tách giọng/nhận diện lại).
@@ -38,16 +38,22 @@ python -m venv .venv
 # 2. Cài PyTorch CUDA 12.4 (hỗ trợ GTX 1050 Ti sm_61 & các GPU NVIDIA mới hơn)
 .\.venv\Scripts\python.exe -m pip install torch==2.6.0 torchaudio==2.6.0 torchvision==0.21.0 --index-url https://download.pytorch.org/whl/cu124
 
-# 3. Cài các thư viện pipeline & web backend
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+# 3. Clone ZeroTTS bản mới nhất (hỗ trợ PyTorch GPU + synthesize_batch) vào vendor/ZeroTTS
+git clone --depth 1 https://github.com/zeroweight-ai/ZeroTTS.git vendor\ZeroTTS
 
-# 4. Tạo file cấu hình môi trường
+# 4. Cài các thư viện pipeline & web backend + editable zerotts[torch]
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m pip install -e "vendor\ZeroTTS[torch]"
+# (Đảm bảo giữ đúng torch==2.6.0+cu124 nếu whisperx ghi đè bản CPU)
+.\.venv\Scripts\python.exe -m pip install torch==2.6.0+cu124 torchaudio==2.6.0+cu124 torchvision==0.21.0+cu124 sympy==1.13.1 --index-url https://download.pytorch.org/whl/cu124 --force-reinstall --no-deps
+
+# 5. Tạo file cấu hình môi trường
 Copy-Item .env.example .env
 
-# 5. (Nếu chỉnh sửa giao diện) Build Frontend React -> frontend/dist/
+# 6. (Nếu chỉnh sửa giao diện) Build Frontend React -> frontend/dist/
 cd frontend; npm install; npm run build; cd ..
 
-# 6. Kiểm tra môi trường
+# 7. Kiểm tra môi trường
 .\.venv\Scripts\python.exe main.py check-env
 ```
 
@@ -60,7 +66,7 @@ Nhấp đúp vào **[start_web.bat](start_web.bat)** hoặc chạy trong PowerSh
 ```powershell
 .\start_web
 ```
-Trình duyệt sẽ tự mở tại **`http://127.0.0.1:8000`**.  
+Trình duyệt sẽ tự mở tại **`http://127.0.0.1:8001`** (cổng mặc định của worktree `feat/zerotts-gpu`, có thể đổi qua biến môi trường `PORT`).  
 Để dừng hẳn server: nhấn **`Ctrl+C`** hoặc nhấp đúp **[stop_web.bat](stop_web.bat)** (`.\stop_web`).
 
 ### Cách 2: Chạy từng Stage qua CLI
@@ -77,8 +83,8 @@ Trình duyệt sẽ tự mở tại **`http://127.0.0.1:8000`**.
 .\.venv\Scripts\python.exe main.py validate-translate --video <slug>
 .\.venv\Scripts\python.exe main.py merge-translate --video <slug>
 
-# Stage 4: Tạo giọng đọc tiếng Việt bằng ZeroTTS (offline)
-.\.venv\Scripts\python.exe main.py tts --video <slug> --voice quangminh
+# Stage 4: Tạo giọng đọc tiếng Việt bằng ZeroTTS (GPU batch=8 hoặc --tts-device cpu)
+.\.venv\Scripts\python.exe main.py tts --video <slug> --voice quangminh --tts-device auto --tts-batch-size 8
 
 # Stage 5: Khớp nhịp (Gap Borrowing + Time-Stretching)
 .\.venv\Scripts\python.exe main.py sync --video <slug>
@@ -90,6 +96,7 @@ Trình duyệt sẽ tự mở tại **`http://127.0.0.1:8000`**.
 ---
 
 ## Tài liệu Chi tiết
-- Đặc tả kỹ thuật v3.0: [PRD_Auto_ViDub_Pipeline.md](PRD_Auto_ViDub_Pipeline.md)
+- Đặc tả kỹ thuật v3.1: [PRD_Auto_ViDub_Pipeline.md](PRD_Auto_ViDub_Pipeline.md)
+- Đặc tả Web Studio v1.1: [PRD_Auto_ViDub_Web_Studio.md](PRD_Auto_ViDub_Web_Studio.md)
 - Trạng thái & kết quả kiểm thử thực tế: [PROJECT_STATE.md](PROJECT_STATE.md)
 - Checklist triển khai: [todo.md](todo.md)

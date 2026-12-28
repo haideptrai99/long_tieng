@@ -30,3 +30,6 @@ Thumbs.db
 
 # Frontend dependencies
 frontend/node_modules/
+
+# Cloned third-party repos
+vendor/

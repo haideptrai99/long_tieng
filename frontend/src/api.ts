@@ -8,6 +8,8 @@ export interface AppConfigResponse {
   voices: VoiceOption[];
   defaults: {
     voice: string;
+    tts_device: string;
+    tts_batch_size: number;
     skip_separate: boolean;
     embed_sub: boolean;
     domain: string;
@@ -71,6 +73,8 @@ export interface JobRecord {
   video_name: string;
   video_path: string;
   voice: string;
+  tts_device?: string;
+  tts_batch_size?: number;
   skip_separate: boolean;
   embed_sub: boolean;
   start_from_stage: number;
@@ -89,6 +93,8 @@ export interface JobRecord {
 export interface CreateJobPayload {
   video_path: string;
   voice: string;
+  tts_device?: string;
+  tts_batch_size?: number;
   skip_separate: boolean;
   embed_sub: boolean;
   force: boolean;

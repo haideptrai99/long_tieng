@@ -41,3 +41,13 @@
 - [x] Tích hợp `zerotts.normalize_vi_text()` vào Stage 4 + cập nhật prompt đồng nhất 100% `vi_text`/`tts_text` & `syllables_per_sec: 4.8`
 - [x] Kiểm thử live giao diện Web Studio tại `http://127.0.0.1:8000` (HTTP 200 tất cả API, 0 lỗi console, xem trước & tải video mượt)
 - [x] Cập nhật đồng bộ toàn bộ tài liệu (`PRD_Auto_ViDub_Pipeline.md` v3.0, `PRD_Auto_ViDub_Web_Studio.md`, `PROJECT_STATE.md`, `README.md`, `todo.md`)
+
+## Phase 7 — ZeroTTS 0.3.0 GPU + `synthesize_batch` (`feat/zerotts-gpu`)
+- [x] Tạo git worktree tách biệt `D:\long_tieng-zerotts-gpu` (branch `feat/zerotts-gpu`), cô lập `.venv` riêng, giữ nguyên `main`
+- [x] Clone `zeroweight-ai/ZeroTTS` (`0.3.0`) vào `vendor/ZeroTTS` (gitignored), cài editable `pip install -e "vendor/ZeroTTS[torch]"` với `torch==2.6.0+cu124` (GTX 1050 Ti `sm_61`)
+- [x] Nâng cấp `src/config.py`, `config.yaml`, `main.py` thêm `stage4_tts.device` (`auto`/`cuda`/`cpu`), `batch_size` (`8`), `gpu_fallback_batches` (`[8, 4, 2, 1]`) và cờ CLI `--tts-device`, `--tts-batch-size`
+- [x] Nâng cấp `src/stage4_tts.py` dùng PyTorch GPU + `synthesize_batch`, tự dọn VRAM trước/sau Stage 4, tự hạ batch `8 → 4 → 2 → 1 → CPU ONNX` khi OOM
+- [x] Cập nhật Web Studio (`web/app.py`, `web/job_manager.py`, `frontend/src/api.ts`, `frontend/src/components/UploadConfigCard.tsx`) thêm bộ chọn Thiết bị ZeroTTS & Batch size GPU và build `frontend/dist/` (0 lỗi TS)
+- [x] Cập nhật `start_web.bat` & `stop_web.bat` (chuẩn CRLF, mặc định cổng `8001` tránh đụng cổng `8000` của `main`, hỗ trợ biến `PORT`)
+- [x] Benchmark thực tế trên GTX 1050 Ti (`test_clip_30s`, 8 câu): GPU `batch=8` ~3s synthesis (8.2s tổng) vs CPU ONNX ~49s synthesis (~16× nhanh hơn), 0 OOM, cache hit 8/8
+- [x] Đồng bộ toàn bộ 5 file tài liệu (`PROJECT_STATE.md`, `PRD_Auto_ViDub_Pipeline.md`, `PRD_Auto_ViDub_Web_Studio.md`, `todo.md`, `README.md`)

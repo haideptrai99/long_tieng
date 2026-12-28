@@ -83,6 +83,9 @@ class Stage3Config(BaseModel):
 
 class Stage4Config(BaseModel):
     model_id: str = "zeroweight-ai/ZeroTTS"
+    device: str = "auto"  # auto | cuda | cpu
+    batch_size: int = Field(default=8, ge=1, le=64)
+    gpu_fallback_batches: list[int] = Field(default_factory=lambda: [8, 4, 2, 1])
     voice: str = "quangminh"
     cfg_scale: float = 1.0
     audio_temperature: float = 0.8
@@ -156,6 +159,13 @@ def load_config(config_path: Path | None = None) -> AppConfig:
         cfg.stage2_transcribe.model_size = model
     if model_id := os.getenv("ZEROTTS_MODEL"):
         cfg.stage4_tts.model_id = model_id
+    if tts_device := os.getenv("ZEROTTS_DEVICE"):
+        cfg.stage4_tts.device = tts_device.strip().lower()
+    if tts_batch := os.getenv("ZEROTTS_BATCH_SIZE"):
+        try:
+            cfg.stage4_tts.batch_size = max(1, min(64, int(tts_batch)))
+        except ValueError:
+            pass
     if voice := os.getenv("ZEROTTS_VOICE"):
         cfg.stage4_tts.voice = voice
 

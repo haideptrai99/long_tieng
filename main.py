@@ -278,13 +278,26 @@ def cmd_tts(
     voice: Optional[str] = typer.Option(
         None, "--voice", help="Giọng đọc ZeroTTS (quangminh, huuduc, giahuy, tiendat, maichi, baotrang, hamy, kimoanh)."
     ),
+    tts_device: Optional[str] = typer.Option(
+        None, "--tts-device", help="Thiết bị chạy ZeroTTS: auto | cuda | cpu."
+    ),
+    tts_batch_size: Optional[int] = typer.Option(
+        None, "--tts-batch-size", min=1, max=64, help="Batch size cho synthesize_batch trên GPU (mặc định 8)."
+    ),
     force: bool = typer.Option(False, "--force", help="Sinh lại toàn bộ audio TTS."),
 ) -> None:
     """[Stage 4] Tổng hợp giọng đọc tiếng Việt cục bộ bằng ZeroTTS và cắt khoảng lặng thừa."""
     cfg = load_config()
     ws = get_video_workspace(cfg, video)
     try:
-        run_stage4(ws, cfg, voice=voice, force=force)
+        run_stage4(
+            ws,
+            cfg,
+            voice=voice,
+            device=tts_device,
+            batch_size=tts_batch_size,
+            force=force,
+        )
     except NotImplementedError as exc:
         _handle_not_implemented(exc)
 
