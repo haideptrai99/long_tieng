@@ -47,6 +47,8 @@ stage2_transcribe:
 stage3_translate:
   syllables_per_sec: 4.8
   min_syllables: 3
+  # Sàn mục tiêu âm tiết tối thiểu (80% max_syllables) để tránh dịch quá cụt gây hụt giọng
+  min_fill_ratio: 0.80
   batch_size: 25
   prev_context_size: 2
   next_context_size: 2
@@ -86,11 +88,17 @@ stage5_sync:
   # Gap Borrowing: D_max = D_orig + min(G_next - safety_gap_sec, max_borrow_sec)
   safety_gap_sec: 0.15
   max_borrow_sec: 0.80
-  # Time-Stretching thresholds
+  # Gentle Slowdown khi giọng Việt ngắn hơn gốc (giữ cao độ tự nhiên, tối thiểu 0.85x)
+  min_normal_speed: 0.85
+  slowdown_trigger_ratio: 0.90
+  max_center_shift_sec: 0.25
+  # Time-Stretching thresholds khi giọng Việt dài hơn gốc
   max_normal_speed: 1.25
   max_forced_speed: 1.35
   # Ưu tiên pyrubberband nếu có binary rubberband, nếu không fallback FFmpeg atempo
   prefer_rubberband: true
+  # Tự động cập nhật timestamp vi.srt khớp sát giọng lồng tiếng thực tế
+  sync_vi_srt: true
 
 stage6_mux:
   # Chuẩn hóa âm lượng thoại (EBU R128)

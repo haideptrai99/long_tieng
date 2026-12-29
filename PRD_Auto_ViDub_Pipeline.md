@@ -92,7 +92,7 @@ Mọi code trong dự án tuân thủ 4 nguyên tắc cốt lõi:
 Tách thành **2 Pass** phối hợp giữa Python (chia batch + validate bằng Pydantic) và **Google Gemini (Helium Low) / `agy.EXE`**:
 
 * **Thông số kỹ thuật bắt buộc:**
-  * Công thức ngân sách âm tiết: $\text{max\_syllables} = \max(3, \lfloor \text{duration\_sec} \times 4.8 \rfloor)$ (tối ưu theo tốc độ đọc tự nhiên của ZeroTTS).
+  * Công thức ngân sách âm tiết: $\text{max\_syllables} = \max(3, \lfloor \text{duration\_sec} \times 4.8 \rfloor)$ và sàn mục tiêu $\text{min\_target\_syllables} = \max(3, \lfloor \text{max\_syllables} \times 0.80 \rfloor)$ (`min_fill_ratio: 0.80`) để bản dịch đầy đặn trong khoảng `80%–100%`, không bị tóm tắt quá cụt gây hụt giọng.
   * Đồng nhất 100% nội dung giữa `vi_text` và `tts_text` (cấm lược bớt từ/thông tin riêng ở `tts_text`; giữ nguyên số, `%`, ngày giờ tự nhiên để Stage 4 chuẩn hóa qua `normalize_vi_text`).
   * Kích thước lô (Batch Size): `20` đến `25` segments/file (`batches/batch_001_in.json`, ...).
   * Sliding Window: Kèm `2` câu trước (`prev_context`) và `2` câu sau (`next_context`).
@@ -168,11 +168,13 @@ Tách thành **2 Pass** phối hợp giữa Python (chia batch + validate bằng
 ### Stage 5: Thuật toán Khớp Nhịp & Ngắt Giọng (`src/stage5_sync.py`)
 1. **Gap Borrowing:** Với mỗi câu $i$, gọi $D_{\text{tts}}$ là thời lượng audio TTS, $D_{\text{orig}} = T_{\text{end}} - T_{\text{start}}$, và $G_{\text{next}} = T_{\text{start}}^{(i+1)} - T_{\text{end}}^{(i)}$. Thời lượng tối đa cho phép:
    $$D_{\text{max}} = D_{\text{orig}} + \max\big(0,\ \min(G_{\text{next}} - 0.15\text{s},\ 0.8\text{s})\big)$$
-2. **Pitch-Preserving Time-Stretching:**
-   * Nếu $D_{\text{tts}} \le D_{\text{max}}$: Giữ nguyên tốc độ $1.0\times$.
+2. **Pitch-Preserving Time-Stretching (2 chiều — Tăng tốc & Giãn tốc độ nhẹ):**
+   * Nếu $D_{\text{tts}} < D_{\text{orig}} \times 0.90$: Giãn nhẹ giữ nguyên cao độ với tốc độ $S = \max(0.85,\ D_{\text{tts}} / D_{\text{orig}})$ (`SLOWED`) để khớp sát thời lượng nói của nhân vật mà không bị ồm giọng.
+   * Nếu $D_{\text{orig}} \times 0.90 \le D_{\text{tts}} \le D_{\text{max}}$: Giữ nguyên tốc độ $1.0\times$.
    * Nếu $D_{\text{tts}} > D_{\text{max}}$: Tính hệ số nén $R = \frac{D_{\text{tts}}}{D_{\text{max}}}$.
      * Nếu $R \le 1.25\times$: Dùng `pyrubberband` (hoặc tự fallback FFmpeg `atempo`) tăng tốc không méo giọng.
      * Nếu $R > 1.25\times$ và chưa vượt `max_retries`: Đưa `id` vào `overflow_in.json` để chạy Pass 2 rút gọn câu. Nếu đã hết lượt retry, ép tốc độ tối đa $1.35\times$.
+   * **Cân bằng điểm đặt & Đồng bộ `vi.srt` (`sync_vi_srt: true`):** Dịch nhẹ `actual_start` tối đa `0.25s` nếu câu vẫn ngắn hơn `D_orig` một chút, rồi tự động ghi lại timestamp `vi.srt` khớp `[actual_start, actual_end]` để nhân vật, giọng đọc và phụ đề khớp 100%.
 3. **Song song hóa Time-Stretching & NumPy In-Place Mixing:** Chạy `_time_stretch_wav` song song bằng `ThreadPoolExecutor(max_workers=compute_max_cpu_threads(cfg))` (kèm `-threads 1` cho từng tiến trình `ffmpeg atempo` con). Ghép toàn bộ đoạn thoại lên **1 mảng `numpy.float32` cấp phát sẵn** (`canvas[pos:end] += clip`, tự chuẩn hóa số kênh & sample rate qua `scipy.signal.resample_poly`, `np.clip` chống vỡ tiếng rồi ghi `PCM_16` qua `soundfile.write`) tạo `synced_vi_vocals.wav` trong ~3s cho video ~9 phút và xuất `sync_report.json`.
 
 ### Stage 6: Hòa âm & Xuất Video (`src/stage6_mux.py`)

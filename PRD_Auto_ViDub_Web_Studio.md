@@ -161,6 +161,7 @@ long_tieng/
 - [x] `GET /api/config` trả về `defaults.tts_device = "auto"`, `defaults.tts_batch_size = 8`; `JobCreateRequest` và `UploadConfigCard` truyền chuẩn xuống Stage 4 GPU/Batch.
 - [x] Stage 5 tối ưu bằng NumPy in-place mixing + `ThreadPoolExecutor` rút ngắn thời gian bước Sync trên Web Studio từ **~91s xuống 3.24s** (113 segments, 0 overflow).
 - [x] Stage 1 hỗ trợ **Chunked Demucs** (`chunk_sec: 600`, `overlap: 2.0s`) + `cancel_event` từ Web Studio: xử lý an toàn video dài ~1.5 tiếng trên máy 16 GB RAM, có log tiến độ & checkpoint từng chunk.
+- [x] Khớp giọng & phụ đề (`min_target_syllables` 80%–100% + Stage 5 Gentle Slowdown `0.85×` + tự động đồng bộ `vi.srt`): trên demo `The Home Repo` đạt **112/113 (99.1%)** khớp chuẩn `[0.85–1.15]`, `0/113` câu hụt `< 0.80`, dead air cuối câu giảm từ `1.37s → 0.11s`.
 
 ---
 

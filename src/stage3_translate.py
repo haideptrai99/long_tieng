@@ -32,6 +32,12 @@ def compute_max_syllables(duration_sec: float, cfg: AppConfig) -> int:
     return max(s3.min_syllables, math.floor(duration_sec * s3.syllables_per_sec))
 
 
+def compute_min_target_syllables(max_syllables: int, cfg: AppConfig) -> int:
+    """Minimum target syllables (default 80% of max_syllables) to prevent over-shortening."""
+    s3 = cfg.stage3_translate
+    return max(s3.min_syllables, min(max_syllables, math.floor(max_syllables * s3.min_fill_ratio)))
+
+
 def _format_srt_timestamp(seconds: float) -> str:
     total_ms = max(0, int(round(seconds * 1000)))
     hours, rem = divmod(total_ms, 3_600_000)
@@ -222,6 +228,9 @@ def prepare_translate(
                     "start": float(s["start"]),
                     "end": float(s["end"]),
                     "duration_sec": float(s["duration_sec"]),
+                    "min_target_syllables": compute_min_target_syllables(
+                        compute_max_syllables(float(s["duration_sec"]), cfg), cfg
+                    ),
                     "max_syllables": compute_max_syllables(float(s["duration_sec"]), cfg),
                     "en": str(s["en"]),
                 }

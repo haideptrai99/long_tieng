@@ -17,7 +17,7 @@ from rich.console import Console
 from rich.table import Table
 
 from src.config import AppConfig, compute_max_cpu_threads
-from src.stage3_translate import compute_max_syllables, count_vi_syllables
+from src.stage3_translate import _write_vi_srt, compute_max_syllables, count_vi_syllables
 from src.stage4_tts import TTS_RAW_DIRNAME
 
 console = Console()
@@ -49,7 +49,7 @@ def _time_stretch_wav(
 
     Uses pyrubberband when rubberband CLI is available, otherwise falls back to FFmpeg atempo.
     """
-    if speed <= 1.005:
+    if 0.995 <= speed <= 1.005:
         shutil.copy2(src_wav, dst_wav)
         return "none (1.00x)"
 
@@ -216,8 +216,13 @@ def run_stage5(
         dst_wav = synced_dir / f"seg_{seg_id:04d}.wav"
 
         if d_tts <= d_max:
-            target_speed = 1.0
-            status = "OK"
+            orig_ratio = d_tts / d_orig if d_orig > 0 else 1.0
+            if orig_ratio < s5.slowdown_trigger_ratio and s5.min_normal_speed < 1.0:
+                target_speed = max(s5.min_normal_speed, orig_ratio)
+                status = "SLOWED"
+            else:
+                target_speed = 1.0
+                status = "OK"
             target_syl = None
         elif ratio <= s5.max_normal_speed:
             target_speed = ratio
@@ -295,6 +300,8 @@ def run_stage5(
         status = job["status"]
         if status == "OK":
             action_str = f"[green]{method}[/green]"
+        elif status == "SLOWED":
+            action_str = f"[blue]SLOW {method}[/blue]"
         elif status == "STRETCHED":
             action_str = f"[cyan]{method}[/cyan]"
         elif status == "OVERFLOW_RETRY":
@@ -302,16 +309,26 @@ def run_stage5(
         else:
             action_str = f"[magenta]FORCED {method}[/magenta]"
 
+        # Smart placement: slightly nudge start if audio is still shorter than d_orig
+        actual_start = job["start"]
+        if final_dur < job["d_orig"] and s5.max_center_shift_sec > 0:
+            shift = min(s5.max_center_shift_sec, (job["d_orig"] - final_dur) * 0.30)
+            actual_start = job["start"] + shift
+        actual_end = actual_start + final_dur
+
         report_rows.append(
             {
                 "id": job["seg_id"],
                 "start": job["start"],
                 "end": job["end"],
+                "actual_start": round(actual_start, 3),
+                "actual_end": round(actual_end, 3),
                 "d_orig": round(job["d_orig"], 3),
                 "d_max": round(job["d_max"], 3),
                 "d_tts": round(job["d_tts"], 3),
                 "d_synced": round(final_dur, 3),
                 "ratio": round(job["ratio"], 3),
+                "fill_ratio": round(final_dur / job["d_orig"], 3) if job["d_orig"] > 0 else 1.0,
                 "retry_count": job["retry_count"],
                 "status": status,
                 "synced_file": job["dst_wav"].name,
@@ -334,7 +351,7 @@ def run_stage5(
     max_end_sec = max(
         total_video_sec,
         float(segments[-1]["end"]) + 0.5,
-        max((row["start"] + row["d_synced"] for row in report_rows), default=0.0) + 0.1,
+        max((row["actual_end"] for row in report_rows), default=0.0) + 0.1,
     )
     canvas_samples = max(1, int(math.ceil(max_end_sec * sr)))
     canvas = np.zeros((canvas_samples, ch), dtype=np.float32)
@@ -345,7 +362,7 @@ def run_stage5(
         if clip.size == 0:
             continue
         clip = _match_audio_format(clip, int(seg_sr), sr, ch)
-        pos = max(0, int(round(float(row["start"]) * sr)))
+        pos = max(0, int(round(float(row["actual_start"]) * sr)))
         end = pos + clip.shape[0]
         if end > canvas.shape[0]:
             extra = np.zeros((end - canvas.shape[0], ch), dtype=np.float32)
@@ -354,6 +371,26 @@ def run_stage5(
 
     np.clip(canvas, -1.0, 1.0, out=canvas)
     sf.write(str(synced_vocals_path), canvas, sr, subtype="PCM_16")
+
+    # Sync vi.srt timestamps to match actual dubbed audio timeline
+    if s5.sync_vi_srt:
+        vi_text_by_id = {int(seg["id"]): str(seg.get("vi_text", seg.get("tts_text", ""))) for seg in segments}
+        synced_srt_segs: list[dict[str, Any]] = []
+        for idx, row in enumerate(report_rows):
+            s_start = float(row["actual_start"])
+            s_end = float(row["actual_end"]) + 0.12
+            if idx + 1 < len(report_rows):
+                next_start = float(report_rows[idx + 1]["actual_start"])
+                s_end = min(s_end, max(s_start + 0.2, next_start - 0.05))
+            synced_srt_segs.append(
+                {
+                    "id": row["id"],
+                    "start": round(s_start, 3),
+                    "end": round(s_end, 3),
+                    "vi_text": vi_text_by_id.get(int(row["id"]), ""),
+                }
+            )
+        _write_vi_srt(synced_srt_segs, workspace_dir / "vi.srt")
 
     sync_report_path.write_text(
         json.dumps(

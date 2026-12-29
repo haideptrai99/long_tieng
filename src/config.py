@@ -67,8 +67,9 @@ class TranslationContext(BaseModel):
 
 
 class Stage3Config(BaseModel):
-    syllables_per_sec: float = 4.2
+    syllables_per_sec: float = 4.8
     min_syllables: int = 3
+    min_fill_ratio: float = Field(default=0.80, ge=0.5, le=0.95)
     batch_size: int = 25
     prev_context_size: int = 2
     next_context_size: int = 2
@@ -99,9 +100,13 @@ class Stage4Config(BaseModel):
 class Stage5Config(BaseModel):
     safety_gap_sec: float = 0.15
     max_borrow_sec: float = 0.80
+    min_normal_speed: float = Field(default=0.85, ge=0.75, le=1.0)
+    slowdown_trigger_ratio: float = Field(default=0.90, ge=0.70, le=0.98)
+    max_center_shift_sec: float = Field(default=0.25, ge=0.0, le=0.5)
     max_normal_speed: float = 1.25
     max_forced_speed: float = 1.35
     prefer_rubberband: bool = True
+    sync_vi_srt: bool = True
 
 
 class Stage6Config(BaseModel):
