@@ -345,6 +345,7 @@ class JobManager:
                         cfg,
                         skip_separate=req.skip_separate,
                         force=_force_for(1),
+                        cancel_event=job.cancel_event,
                     )
                     self._set_stage(job, 1, "done", duration_sec=time.perf_counter() - t0)
 

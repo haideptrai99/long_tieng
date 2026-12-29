@@ -9,7 +9,7 @@ Hệ thống tự động hóa hoàn toàn quy trình **lồng tiếng Việt ch
 ## Tính năng nổi bật
 
 - **Web Studio 1-Click Auto:** Giao diện web cục bộ (FastAPI + React/Vite/Tailwind) cho phép kéo-thả video, chọn giọng đọc, xem tiến trình 6 Stage + Live Log (SSE), xem trước & tải `video_vidub.mp4` + `vi.srt` ngay trên trình duyệt.
-- **Tối ưu GPU 4 GB VRAM (GTX 1050 Ti):** Chống tràn VRAM cho Demucs (`--segment 5` với fallback `5 → 4 → 3 → CPU`) và WhisperX (`cuda int8`, `batch_size <= 2`, chống Windows WDDM thrashing), kèm hàng đợi chạy 1 video/lần.
+- **Tối ưu GPU 4 GB VRAM & RAM 16 GB (GTX 1050 Ti):** Chống tràn VRAM cho Demucs (`--segment 5` với fallback `5 → 4 → 3 → CPU`), **Chunked Demucs tự động** (`600s/chunk`, crossfade `2s`, checkpoint từng chunk) giúp xử lý mượt video dài 1–2 tiếng mà không tràn RAM, và WhisperX (`cuda int8`, `batch_size <= 2`, chống Windows WDDM thrashing), kèm hàng đợi chạy 1 video/lần.
 - **Dịch thuật tự động không cần API trả phí:** Tự động gọi `agy.EXE` chạy song song 3 luồng cho Pass 1 (dịch batch) & Pass 2 (rút gọn câu tràn giờ), kiểm duyệt chặt bằng Pydantic.
 - **ZeroTTS 0.3.0 Offline 48kHz — GPU PyTorch + Batching (`zeroweight-ai/ZeroTTS`):** Chạy 100% trên máy không lo rate-limit, hỗ trợ **GPU PyTorch (`device="auto"/"cuda"`) + `synthesize_batch` ("Many texts at once", mặc định `batch_size=8`, nhanh gấp ~16× CPU trên GTX 1050 Ti)**, tự động fallback OOM (`8 → 4 → 2 → 1 → CPU ONNX`), tích hợp sẵn **8 giọng Việt**:
   - **Nam:** `quangminh` (mặc định), `huuduc`, `giahuy`, `tiendat`

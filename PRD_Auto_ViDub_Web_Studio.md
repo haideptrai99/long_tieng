@@ -160,6 +160,7 @@ long_tieng/
 - [x] `start_web.bat` & `stop_web.bat` khởi động và dừng sạch server trên cổng cấu hình (`8001` trên worktree `feat/zerotts-gpu`, chuẩn CRLF) trên Windows.
 - [x] `GET /api/config` trả về `defaults.tts_device = "auto"`, `defaults.tts_batch_size = 8`; `JobCreateRequest` và `UploadConfigCard` truyền chuẩn xuống Stage 4 GPU/Batch.
 - [x] Stage 5 tối ưu bằng NumPy in-place mixing + `ThreadPoolExecutor` rút ngắn thời gian bước Sync trên Web Studio từ **~91s xuống 3.24s** (113 segments, 0 overflow).
+- [x] Stage 1 hỗ trợ **Chunked Demucs** (`chunk_sec: 600`, `overlap: 2.0s`) + `cancel_event` từ Web Studio: xử lý an toàn video dài ~1.5 tiếng trên máy 16 GB RAM, có log tiến độ & checkpoint từng chunk.
 
 ---
 

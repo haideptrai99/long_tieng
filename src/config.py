@@ -44,6 +44,8 @@ class Stage1Config(BaseModel):
     gpu_fallback_segments: list[int] = Field(default_factory=lambda: [5, 4, 3])
     shifts: int = 0
     overlap: float = 0.15
+    chunk_sec: int = Field(default=600, ge=60, le=1800)
+    chunk_overlap_sec: float = Field(default=2.0, ge=0.0, le=10.0)
     skip_separate_bg_db: float = -18.0
 
 

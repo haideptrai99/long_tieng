@@ -26,6 +26,9 @@ stage1_separate:
   gpu_fallback_segments: [5, 4, 3]
   shifts: 0
   overlap: 0.15
+  # Tự động chia nhỏ audio thành từng chunk (giây) khi video dài để chống tràn RAM (16GB RAM)
+  chunk_sec: 600
+  chunk_overlap_sec: 2.0
   # Khi bật --skip-separate, hạ âm lượng track gốc xuống mức dB này lúc mix
   skip_separate_bg_db: -18.0
 

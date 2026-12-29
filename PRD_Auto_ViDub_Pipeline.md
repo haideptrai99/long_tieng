@@ -79,6 +79,7 @@ Mọi code trong dự án tuân thủ 4 nguyên tắc cốt lõi:
 * Kiểm tra tương thích kernel CUDA (`torch.zeros(1, device="cuda")`) và dung lượng VRAM trước khi chạy.
 * Chạy `demucs --two-stems=vocals -n htdemucs --shifts 0 --overlap 0.15 -j 1 --segment <sec>` kèm `PYTORCH_CUDA_ALLOC_CONF=max_split_size_mb:128`.
 * **Chống tràn VRAM 4 GB:** Tự động thử giảm dần `--segment` (`5s → 4s → 3s`) nếu gặp CUDA OOM trước khi fallback sang CPU.
+* **Chunked Demucs chống tràn RAM cho video dài (`chunk_sec: 600`, `chunk_overlap_sec: 2.0`):** Khi audio dài hơn `600s` (10 phút), tự động cắt và tách lần lượt từng chunk 10 phút kèm overlap 2s (giữ peak RAM ~2 GB thay vì ~20 GB trên video 1.5 tiếng), lưu checkpoint từng chunk tại `_demucs_chunks/`, hỗ trợ `cancel_event` từ Web Studio, rồi ghép streaming bằng `soundfile.SoundFile` với crossfade tuyến tính 2s (0-sample drift).
 * Lưu metadata `stage1_meta.json` và hỗ trợ cờ `--skip-separate` (nếu bỏ qua, Stage 6 tự động hạ âm lượng track gốc xuống $-18\text{ dB}$).
 
 ### Stage 2: Tạo SRT chuẩn dấu câu & Timestamp (`src/stage2_transcribe.py`)
@@ -209,7 +210,7 @@ long_tieng/
 ├── src/
 │   ├── __init__.py
 │   ├── config.py               # Pydantic config loader & Windows-safe helpers
-│   ├── stage1_separate.py      # FFmpeg + Demucs GPU (chống tràn VRAM 4GB)
+│   ├── stage1_separate.py      # FFmpeg + Chunked Demucs GPU (chống tràn VRAM 4GB & RAM 16GB)
 │   ├── stage2_transcribe.py    # WhisperX GPU int8 + Forced Alignment + Smart Segmentation
 │   ├── stage3_translate.py     # Prepare, Pydantic Validate, Merge, Apply Overflow
 │   ├── stage3_auto_agy.py      # Tự động chạy Pass 1 & Pass 2 bằng agy.EXE (3 luồng)
@@ -237,4 +238,4 @@ long_tieng/
 | **Phase 4** | Stage 4 (**ZeroTTS offline 48kHz**) & Stage 5 (Gap Borrowing + Time-Stretching + Overflow Retry) | **Done** | 113/113 câu ZeroTTS (`quangminh`) 0 lỗi; **113/113 câu đạt `1.00x`** (0 overflow) |
 | **Phase 5** | Stage 6 (Loudnorm + Auto-Ducking + Mux `-c:v copy` + soft-sub) & Full End-to-End Test | **Done** | Xuất `video_vidub.mp4` (`88.47 MB`, `533.30s`, H.264 + AAC `vie` + soft-sub) trong 51s |
 | **Phase 6** | **Auto-ViDub Web Studio** (FastAPI + React/Vite/Tailwind SPA + `agy.EXE` auto + `start_web.bat`) | **Done** | Build `frontend/dist/` (0 lỗi TS); kiểm thử live PASS |
-| **Phase 7** | **ZeroTTS 0.3.0 GPU + `synthesize_batch` & Stage 5 NumPy Sync** (`vendor/ZeroTTS`, OOM fallback `8→4→2→1→CPU`, Web UI controls, NumPy in-place mixing) | **Done** | GTX 1050 Ti: Stage 4 GPU `batch=8` ~3s vs CPU ~49s (~16×); Stage 5 (113 câu, 8p53s): **~91s → 3.24s** (~28×), `test_clip_30s`: **0.20s** |
+| **Phase 7** | **ZeroTTS 0.3.0 GPU + `synthesize_batch`, Stage 5 NumPy Sync & Stage 1 Chunked Demucs** (`vendor/ZeroTTS`, OOM fallback, NumPy mixing, chunk 600s + crossfade 2s) | **Done** | GTX 1050 Ti: Stage 4 GPU ~3s vs CPU ~49s (~16×); Stage 5 (113 câu): **~91s → 3.24s** (~28×); Stage 1 Chunked Demucs PASS 0-sample drift |

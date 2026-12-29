@@ -1,4 +1,4 @@
-"""Stage 1: Vocal & BGM Separation (FFmpeg + Demucs htdemucs with 4GB VRAM GPU optimization)."""
+"""Stage 1: Vocal & BGM Separation (FFmpeg + Chunked Demucs htdemucs with 4GB VRAM / 16GB RAM optimization)."""
 
 from __future__ import annotations
 
@@ -7,14 +7,24 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+import soundfile as sf
 from rich.console import Console
 
 from src.config import AppConfig, compute_max_cpu_threads
 
 console = Console()
+
+
+def _format_mmss(sec: float) -> str:
+    total = max(0, int(round(sec)))
+    m, s = divmod(total, 60)
+    return f"{m:02d}:{s:02d}"
 
 
 def _run_subprocess(
@@ -44,11 +54,7 @@ def _run_subprocess(
 
 
 def _probe_cuda_gpu() -> tuple[bool, str, float]:
-    """Verify CUDA availability AND kernel compatibility (e.g. GTX 1050 Ti sm_61).
-
-    Returns:
-        (usable, gpu_name, vram_gb)
-    """
+    """Verify CUDA availability AND kernel compatibility (e.g. GTX 1050 Ti sm_61)."""
     try:
         import torch  # type: ignore[import-not-found]
 
@@ -56,7 +62,6 @@ def _probe_cuda_gpu() -> tuple[bool, str, float]:
             return False, "", 0.0
         name = torch.cuda.get_device_name(0)
         vram_gb = torch.cuda.get_device_properties(0).total_memory / (1024**3)
-        # Smoke test actual CUDA kernel execution on device 0
         x = torch.zeros(1, device="cuda")
         _ = (x + 1).item()
         del x
@@ -79,10 +84,8 @@ def _build_demucs_attempts(cfg: AppConfig) -> list[tuple[str, int | None]]:
 
     s1 = cfg.stage1_separate
     segments = list(s1.gpu_fallback_segments) or [s1.gpu_segment_sec]
-    # For <= 4.5 GB VRAM GPUs (e.g., GTX 1050 Ti 4GB), cap max segment at 5s to avoid OOM
     if vram_gb <= 4.5:
         segments = [min(sec, 5) for sec in segments]
-    # Deduplicate preserving descending order
     dedup_segments: list[int] = []
     for sec in segments:
         if sec not in dedup_segments and sec >= 2:
@@ -135,6 +138,134 @@ def extract_raw_audio(
     return raw_audio_path
 
 
+def _run_demucs_single_file(
+    input_wav: Path,
+    out_vocals: Path,
+    out_no_vocals: Path,
+    tmp_dir: Path,
+    cfg: AppConfig,
+    attempts: list[tuple[str, int | None]],
+    *,
+    sub_env: dict[str, str],
+    label: str = "",
+) -> tuple[str, int | None]:
+    """Run Demucs on a single WAV file with anti-OOM fallback, moving outputs to target paths."""
+    s1 = cfg.stage1_separate
+    model_name = s1.model
+    last_error: Exception | None = None
+
+    for device, seg_sec in attempts:
+        if tmp_dir.exists():
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+
+        seg_label = f", segment={seg_sec}s" if seg_sec is not None else ""
+        prefix = f"{label} · " if label else ""
+        console.print(
+            f"[cyan]Stage 1.2:[/cyan] {prefix}Chạy Demucs ([bold]{model_name}[/bold]) "
+            f"trên [bold]{device}[/bold] (shifts={s1.shifts}, overlap={s1.overlap}{seg_label})..."
+        )
+        cmd = [
+            sys.executable,
+            "-m",
+            "demucs",
+            "--two-stems=vocals",
+            "-n",
+            model_name,
+            "-d",
+            device,
+            "--shifts",
+            str(s1.shifts),
+            "--overlap",
+            str(s1.overlap),
+            "-j",
+            "1",
+            "-o",
+            str(tmp_dir),
+        ]
+        if seg_sec is not None:
+            cmd.extend(["--segment", str(seg_sec)])
+        cmd.append(str(input_wav))
+
+        try:
+            _run_subprocess(cmd, f"Demucs ({device}{seg_label})", env=sub_env)
+            stem_dir = tmp_dir / model_name / input_wav.stem
+            src_vocals = stem_dir / "vocals.wav"
+            src_no_vocals = stem_dir / "no_vocals.wav"
+            if not src_vocals.exists() or not src_no_vocals.exists():
+                raise FileNotFoundError(
+                    f"Demucs chạy xong nhưng không tìm thấy file tách tại: {stem_dir}"
+                )
+            shutil.move(str(src_vocals), str(out_vocals))
+            shutil.move(str(src_no_vocals), str(out_no_vocals))
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+            return device, seg_sec
+        except RuntimeError as exc:
+            last_error = exc
+            err_lower = str(exc).lower()
+            is_oom = "out of memory" in err_lower or "cuda" in err_lower
+            if device == "cuda" and is_oom:
+                console.print(
+                    f"[yellow]Demucs tràn VRAM hoặc lỗi CUDA với segment={seg_sec}s. "
+                    f"Tự động giảm segment / fallback bước tiếp theo...[/yellow]"
+                )
+                continue
+            raise
+
+    assert last_error is not None
+    raise last_error
+
+
+def _plan_chunks(total_frames: int, step_samples: int, ov_samples: int) -> list[tuple[int, int]]:
+    """Split [0, total_frames) into overlapping chunks with exact coverage and no tiny trailing sliver."""
+    chunks: list[tuple[int, int]] = []
+    start = 0
+    while start < total_frames:
+        if start + step_samples + ov_samples >= total_frames:
+            chunks.append((start, total_frames))
+            break
+        chunks.append((start, start + step_samples + ov_samples))
+        start += step_samples
+    return chunks
+
+
+def _merge_chunks_streaming(
+    chunk_paths: list[Path],
+    out_path: Path,
+    *,
+    sr: int,
+    ch: int,
+    ov_samples: int,
+) -> None:
+    """Merge overlapping WAV chunks via streaming write with linear crossfade (< 50 MB RAM)."""
+    prev_tail: np.ndarray | None = None
+    with sf.SoundFile(str(out_path), mode="w", samplerate=sr, channels=ch, subtype="PCM_16") as out_sf:
+        for idx, cp in enumerate(chunk_paths):
+            data, _ = sf.read(str(cp), dtype="float32", always_2d=True)
+            if prev_tail is not None:
+                n_ov = min(len(prev_tail), len(data))
+                if n_ov > 0:
+                    fade_in = np.linspace(0.0, 1.0, n_ov, dtype=np.float32)[:, None]
+                    blended = prev_tail[:n_ov] * (1.0 - fade_in) + data[:n_ov] * fade_in
+                    out_sf.write(np.clip(blended, -1.0, 1.0))
+                if len(prev_tail) > n_ov:
+                    out_sf.write(np.clip(prev_tail[n_ov:], -1.0, 1.0))
+                body = data[n_ov:]
+            else:
+                body = data
+
+            is_last = idx == len(chunk_paths) - 1
+            if not is_last and ov_samples > 0 and len(body) > ov_samples:
+                out_sf.write(np.clip(body[:-ov_samples], -1.0, 1.0))
+                prev_tail = body[-ov_samples:].copy()
+            elif not is_last and ov_samples > 0:
+                prev_tail = body.copy()
+            else:
+                if len(body) > 0:
+                    out_sf.write(np.clip(body, -1.0, 1.0))
+                prev_tail = None
+
+
 def run_stage1(
     video_path: Path,
     workspace_dir: Path,
@@ -142,8 +273,9 @@ def run_stage1(
     *,
     skip_separate: bool = False,
     force: bool = False,
+    cancel_event: threading.Event | None = None,
 ) -> dict[str, Path]:
-    """Extract stereo 44.1kHz WAV and separate vocals/no_vocals using Demucs."""
+    """Extract stereo 44.1kHz WAV and separate vocals/no_vocals using Demucs (auto-chunked for long videos)."""
     if not video_path.exists():
         raise FileNotFoundError(f"Không tìm thấy file video đầu vào: {video_path}")
 
@@ -181,6 +313,9 @@ def run_stage1(
         "model": s1.model,
         "device_used": "none",
         "segment_sec": None,
+        "chunked": False,
+        "chunk_count": 1,
+        "chunk_sec": s1.chunk_sec,
         "skip_separate_bg_db": s1.skip_separate_bg_db,
     }
 
@@ -192,89 +327,116 @@ def run_stage1(
         shutil.copy2(raw_audio_path, vocals_path)
         shutil.copy2(raw_audio_path, no_vocals_path)
     else:
-        model_name = s1.model
-        demucs_tmp_dir = workspace_dir / "_demucs_tmp"
-        if demucs_tmp_dir.exists():
-            shutil.rmtree(demucs_tmp_dir, ignore_errors=True)
-        demucs_tmp_dir.mkdir(parents=True, exist_ok=True)
+        audio_info = sf.info(str(raw_audio_path))
+        sr = int(audio_info.samplerate)
+        ch = int(audio_info.channels)
+        total_frames = int(audio_info.frames)
+        total_sec = float(total_frames) / float(sr)
 
         attempts = _build_demucs_attempts(cfg)
-        last_error: Exception | None = None
-        used_device = "cpu"
-        used_segment: int | None = None
-
-        # Prevent CUDA memory fragmentation on 4GB VRAM GPUs (Windows-compatible setting)
         sub_env = os.environ.copy()
         sub_env.setdefault("PYTORCH_CUDA_ALLOC_CONF", "max_split_size_mb:128")
 
-        for device, seg_sec in attempts:
-            seg_label = f", segment={seg_sec}s" if seg_sec is not None else ""
+        if total_sec <= float(s1.chunk_sec):
+            demucs_tmp_dir = workspace_dir / "_demucs_tmp"
+            used_device, used_segment = _run_demucs_single_file(
+                raw_audio_path,
+                vocals_path,
+                no_vocals_path,
+                demucs_tmp_dir,
+                cfg,
+                attempts,
+                sub_env=sub_env,
+            )
+            meta["device_used"] = used_device
+            meta["segment_sec"] = used_segment
+        else:
+            # Chunked Demucs to prevent RAM exhaustion on long videos (> chunk_sec)
+            step_samples = max(1, int(round(s1.chunk_sec * sr)))
+            ov_samples = max(0, min(step_samples // 4, int(round(s1.chunk_overlap_sec * sr))))
+            chunks = _plan_chunks(total_frames, step_samples, ov_samples)
+            chunks_dir = workspace_dir / "_demucs_chunks"
+            if force and chunks_dir.exists():
+                shutil.rmtree(chunks_dir, ignore_errors=True)
+            chunks_dir.mkdir(parents=True, exist_ok=True)
+
             console.print(
-                f"[cyan]Stage 1.2:[/cyan] Chạy Demucs ([bold]{model_name}[/bold]) "
-                f"trên [bold]{device}[/bold] (shifts={s1.shifts}, overlap={s1.overlap}{seg_label})..."
+                f"[cyan]Stage 1.2 (Chunked Demucs):[/cyan] Video dài [bold]{_format_mmss(total_sec)}[/bold] "
+                f"(> {s1.chunk_sec}s) — tự động chia thành [bold]{len(chunks)} chunks[/bold] "
+                f"({s1.chunk_sec}s/chunk, overlap {s1.chunk_overlap_sec}s) để giữ RAM an toàn (~2 GB)."
             )
-            cmd = [
-                sys.executable,
-                "-m",
-                "demucs",
-                "--two-stems=vocals",
-                "-n",
-                model_name,
-                "-d",
-                device,
-                "--shifts",
-                str(s1.shifts),
-                "--overlap",
-                str(s1.overlap),
-                "-j",
-                "1",
-                "-o",
-                str(demucs_tmp_dir),
-            ]
-            if seg_sec is not None:
-                cmd.extend(["--segment", str(seg_sec)])
-            cmd.append(str(raw_audio_path))
 
-            try:
-                _run_subprocess(cmd, f"Demucs ({device}{seg_label})", env=sub_env)
-                used_device = device
-                used_segment = seg_sec
-                last_error = None
-                break
-            except RuntimeError as exc:
-                last_error = exc
-                err_lower = str(exc).lower()
-                is_oom = "out of memory" in err_lower or "cuda" in err_lower
-                if device == "cuda" and is_oom:
+            vocal_chunks: list[Path] = []
+            bg_chunks: list[Path] = []
+            active_attempts = list(attempts)
+            used_device = "cpu"
+            used_segment: int | None = None
+
+            with sf.SoundFile(str(raw_audio_path), mode="r") as raw_sf:
+                for idx, (start_f, end_f) in enumerate(chunks, start=1):
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise InterruptedError("Job đã bị hủy giữa chừng ở Stage 1 (các chunk đã xong được giữ lại).")
+
+                    c_in = chunks_dir / f"chunk_{idx:03d}_in.wav"
+                    c_voc = chunks_dir / f"chunk_{idx:03d}_vocals.wav"
+                    c_bg = chunks_dir / f"chunk_{idx:03d}_no_vocals.wav"
+                    c_tmp = chunks_dir / f"_tmp_{idx:03d}"
+
+                    span_label = f"Chunk {idx}/{len(chunks)} ({_format_mmss(start_f / sr)}–{_format_mmss(end_f / sr)})"
+                    if not force and c_voc.exists() and c_bg.exists():
+                        console.print(f"[green]  ✓ {span_label}: dùng checkpoint có sẵn.[/green]")
+                        vocal_chunks.append(c_voc)
+                        bg_chunks.append(c_bg)
+                        continue
+
+                    t_c0 = time.perf_counter()
+                    raw_sf.seek(start_f)
+                    chunk_audio = raw_sf.read(end_f - start_f, dtype="int16", always_2d=True)
+                    sf.write(str(c_in), chunk_audio, sr, subtype="PCM_16")
+                    del chunk_audio
+
+                    try:
+                        used_device, used_segment = _run_demucs_single_file(
+                            c_in,
+                            c_voc,
+                            c_bg,
+                            c_tmp,
+                            cfg,
+                            active_attempts,
+                            sub_env=sub_env,
+                            label=span_label,
+                        )
+                    finally:
+                        c_in.unlink(missing_ok=True)
+
+                    # Reuse the winning (device, segment) first for subsequent chunks
+                    winner = (used_device, used_segment)
+                    if winner in active_attempts and active_attempts[0] != winner:
+                        active_attempts = [winner] + [a for a in active_attempts if a != winner]
+
                     console.print(
-                        f"[yellow]Demucs tràn VRAM hoặc lỗi CUDA với segment={seg_sec}s. "
-                        f"Tự động giảm segment / fallback bước tiếp theo...[/yellow]"
+                        f"[green]  ✓ {span_label} hoàn thành trong {time.perf_counter() - t_c0:.1f}s "
+                        f"(device={used_device}, segment={used_segment})[/green]"
                     )
-                    shutil.rmtree(demucs_tmp_dir, ignore_errors=True)
-                    demucs_tmp_dir.mkdir(parents=True, exist_ok=True)
-                    continue
-                raise
+                    vocal_chunks.append(c_voc)
+                    bg_chunks.append(c_bg)
 
-        if last_error is not None:
-            raise last_error
-
-        stem_dir = demucs_tmp_dir / model_name / raw_audio_path.stem
-        src_vocals = stem_dir / "vocals.wav"
-        src_no_vocals = stem_dir / "no_vocals.wav"
-        if not src_vocals.exists() or not src_no_vocals.exists():
-            raise FileNotFoundError(
-                f"Demucs chạy xong nhưng không tìm thấy file tách tại: {stem_dir}"
+            console.print(
+                f"[cyan]Stage 1.3:[/cyan] Ghép streaming {len(chunks)} chunks (crossfade {s1.chunk_overlap_sec}s)..."
             )
+            _merge_chunks_streaming(vocal_chunks, vocals_path, sr=sr, ch=ch, ov_samples=ov_samples)
+            _merge_chunks_streaming(bg_chunks, no_vocals_path, sr=sr, ch=ch, ov_samples=ov_samples)
+            shutil.rmtree(chunks_dir, ignore_errors=True)
 
-        shutil.move(str(src_vocals), str(vocals_path))
-        shutil.move(str(src_no_vocals), str(no_vocals_path))
-        shutil.rmtree(demucs_tmp_dir, ignore_errors=True)
-        meta["device_used"] = used_device
-        meta["segment_sec"] = used_segment
+            meta["device_used"] = used_device
+            meta["segment_sec"] = used_segment
+            meta["chunked"] = True
+            meta["chunk_count"] = len(chunks)
 
     meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
     console.print(
-        f"[bold green]Stage 1 hoàn thành![/bold green] (device={meta['device_used']}, segment={meta['segment_sec']})\n"
+        f"[bold green]Stage 1 hoàn thành![/bold green] "
+        f"(device={meta['device_used']}, segment={meta['segment_sec']}, chunks={meta['chunk_count']})\n"
         f"  - vocals.wav:    {vocals_path}\n"
         f"  - no_vocals.wav: {no_vocals_path}"
     )

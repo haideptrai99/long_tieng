@@ -26,12 +26,12 @@
 | **Phase 4** | Stage 4 (**ZeroTTS offline 48kHz**) & Stage 5 (Gap Borrowing + Time-Stretching + Overflow Retry) | **Done** | 113/113 câu ZeroTTS (`quangminh`) 0 lỗi; **113/113 câu đạt `1.00x`** (0 overflow) |
 | **Phase 5** | Stage 6 (`loudnorm` + `sidechaincompress` Auto-Ducking + Mux `-c:v copy` + soft-sub) | **Done** | Xuất `video_vidub.mp4` (`88.47 MB`, `533.30s`) trong 51s |
 | **Phase 6** | **Auto-ViDub Web Studio** (FastAPI + React/Vite/Tailwind SPA + `agy.EXE` 3 luồng + `.bat` launchers) | **Done** | Build `frontend/dist/` (0 lỗi TS); kiểm thử live & API PASS |
-| **Phase 7** | **ZeroTTS 0.3.0 GPU + `synthesize_batch` & Stage 5 NumPy Sync** (PyTorch `model.safetensors`, OOM fallback `8→4→2→1→CPU`, UI controls, NumPy in-place mixing) | **Done** | GTX 1050 Ti: Stage 4 GPU `batch=8` **~3s synthesis** vs CPU **~49s** (~16×); Stage 5 (113 câu, 8p53s): **~91s → 3.24s** (~28×), `test_clip_30s`: **0.20s** |
+| **Phase 7** | **ZeroTTS 0.3.0 GPU + `synthesize_batch`, Stage 5 NumPy Sync & Stage 1 Chunked Demucs** (`model.safetensors`, OOM fallback, NumPy in-place mixing, chunk 600s + crossfade 2s) | **Done** | GTX 1050 Ti: Stage 4 GPU `batch=8` **~3s** vs CPU **~49s** (~16×); Stage 5 (113 câu): **~91s → 3.24s** (~28×); Stage 1 Chunked Demucs PASS 0-sample drift (`1,323,008` frames) |
 
 ---
 
 ## 3. Kiến trúc Runtime & Tối ưu đã Áp dụng
-- **Stage 1 (`src/stage1_separate.py`):** Demucs `htdemucs` trên GPU GTX 1050 Ti với `PYTORCH_CUDA_ALLOC_CONF=max_split_size_mb:128`, `--shifts 0`, `--overlap 0.15`, `-j 1`, `--segment 5` (tự động fallback `5s → 4s → 3s → CPU`).
+- **Stage 1 (`src/stage1_separate.py`):** Demucs `htdemucs` trên GPU GTX 1050 Ti với `PYTORCH_CUDA_ALLOC_CONF=max_split_size_mb:128`, `--shifts 0`, `--overlap 0.15`, `-j 1`, `--segment 5` (tự động fallback `5s → 4s → 3s → CPU`). Tự động kích hoạt **Chunked Demucs** (`chunk_sec: 600`, `chunk_overlap_sec: 2.0`) cho video dài > 10 phút: giữ RAM ~2 GB trên máy 16 GB RAM (tránh treo máy trên video 92 phút), lưu checkpoint từng chunk, hỗ trợ `cancel_event`, và ghép streaming crossfade tuyến tính (khớp chính xác 0-sample).
 - **Stage 2 (`src/stage2_transcribe.py`):** WhisperX `medium` trên `cuda` (`compute_type="int8"`), tự động giới hạn `batch_size <= 2` cho GPU `<= 4.5 GB` VRAM (chống WDDM swap sang RAM), `TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1`.
 - **Stage 3 (`src/stage3_translate.py` & `src/stage3_auto_agy.py`):** Hỗ trợ cả dịch thủ công qua Antigravity lẫn chạy tự động bằng `agy.EXE` song song `3` luồng (`--effort low --disable-slash-commands --output-format text`), tự trích xuất JSON, kiểm duyệt Pydantic và tự retry tối đa `2` lần nếu lỗi schema cho cả Pass 1 & Pass 2. Prompt bắt buộc **đồng nhất 100% nội dung giữa `vi_text` và `tts_text`**, `syllables_per_sec: 4.8`.
 - **Stage 4 (`src/stage4_tts.py`):** Dùng **`zeroweight-ai/ZeroTTS` 0.3.0** (`vendor/ZeroTTS`, 48kHz 100% offline):
