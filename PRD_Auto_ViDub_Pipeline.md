@@ -33,7 +33,7 @@ Mọi code trong dự án tuân thủ 4 nguyên tắc cốt lõi:
 | **Stage 2: ASR & Align** | Speech-to-Text + Dấu câu | **`m-bain/whisperX`** (`faster-whisper` `medium` `int8`) | Nhanh gấp $4\times$, căn chỉnh timestamp từng mili-giây, tự phục hồi dấu câu. |
 | **Stage 3: Translation** | Dịch ngữ cảnh & Căn nhịp | **Google Gemini (Helium Low)** @ Antigravity / **`agy.EXE`** | Chạy tự động song song 3 luồng không cần API key, kiểm duyệt chặt bằng Pydantic. |
 | **Stage 4: TTS** | Giọng đọc Tiếng Việt | **`zeroweight-ai/ZeroTTS` 0.3.0** (PyTorch GPU `model.safetensors` + `synthesize_batch`, fallback ONNX CPU, 48kHz Offline) | **100% offline cục bộ**, 0 rate-limit, 8 giọng Nam/Nữ tự nhiên, tăng tốc **~16×** bằng GPU batch trên GTX 1050 Ti, đọc tốt từ tiếng Anh xen kẽ. |
-| **Stage 5: Sync Engine** | Khớp nhịp & Co giãn tốc độ | **`pyrubberband`** (tự fallback **FFmpeg `atempo`**) + `pydub` + `soundfile` | Co giãn thời lượng giữ nguyên cao độ (pitch-preserving) + Gap Borrowing. |
+| **Stage 5: Sync Engine** | Khớp nhịp & Co giãn tốc độ | **NumPy in-place mixing** + `soundfile` + `scipy` + song song hóa **`pyrubberband`** / **FFmpeg `atempo`** (`ThreadPoolExecutor`) | Ghép 113 segments (8p53s) chỉ **3.24s** (nhanh gấp ~28× `pydub.overlay`), co giãn thời lượng giữ nguyên cao độ + Gap Borrowing. |
 | **Stage 6: Mixing** | Hòa âm & Xuất Video | **FFmpeg** (`loudnorm` + `sidechaincompress` + `alimiter`) | Tự động giảm nhạc nền (Auto-Ducking) khi có thoại, mux `-c:v copy` + soft-sub `vi.srt`. |
 | **Web Studio** | Giao diện 1-Click Auto | **FastAPI + Uvicorn** (SSE, Range stream) + **React 19 + Vite + Tailwind CSS v4** | Build tĩnh vào `frontend/dist/`, khởi động 1 lệnh duy nhất (`start_web.bat` / `main.py web`). |
 
@@ -172,7 +172,7 @@ Tách thành **2 Pass** phối hợp giữa Python (chia batch + validate bằng
    * Nếu $D_{\text{tts}} > D_{\text{max}}$: Tính hệ số nén $R = \frac{D_{\text{tts}}}{D_{\text{max}}}$.
      * Nếu $R \le 1.25\times$: Dùng `pyrubberband` (hoặc tự fallback FFmpeg `atempo`) tăng tốc không méo giọng.
      * Nếu $R > 1.25\times$ và chưa vượt `max_retries`: Đưa `id` vào `overflow_in.json` để chạy Pass 2 rút gọn câu. Nếu đã hết lượt retry, ép tốc độ tối đa $1.35\times$.
-3. Ghép toàn bộ đoạn thoại đã căn nhịp lên track trống khớp độ dài video gốc (`synced_vi_vocals.wav`) và xuất báo cáo `sync_report.json`.
+3. **Song song hóa Time-Stretching & NumPy In-Place Mixing:** Chạy `_time_stretch_wav` song song bằng `ThreadPoolExecutor(max_workers=compute_max_cpu_threads(cfg))` (kèm `-threads 1` cho từng tiến trình `ffmpeg atempo` con). Ghép toàn bộ đoạn thoại lên **1 mảng `numpy.float32` cấp phát sẵn** (`canvas[pos:end] += clip`, tự chuẩn hóa số kênh & sample rate qua `scipy.signal.resample_poly`, `np.clip` chống vỡ tiếng rồi ghi `PCM_16` qua `soundfile.write`) tạo `synced_vi_vocals.wav` trong ~3s cho video ~9 phút và xuất `sync_report.json`.
 
 ### Stage 6: Hòa âm & Xuất Video (`src/stage6_mux.py`)
 * Chuẩn hóa âm lượng thoại `synced_vi_vocals.wav` bằng FFmpeg `loudnorm` ($-14.0\text{ LUFS}$, `TP -1.5 dB`, `LRA 11.0`).
@@ -214,7 +214,7 @@ long_tieng/
 │   ├── stage3_translate.py     # Prepare, Pydantic Validate, Merge, Apply Overflow
 │   ├── stage3_auto_agy.py      # Tự động chạy Pass 1 & Pass 2 bằng agy.EXE (3 luồng)
 │   ├── stage4_tts.py           # ZeroTTS offline 48kHz + pydub silence trimming + hash cache
-│   ├── stage5_sync.py          # Gap Borrowing + Time-Stretching + Overflow Export
+│   ├── stage5_sync.py          # Gap Borrowing + Parallel Time-Stretching + NumPy In-Place Mixing
 │   └── stage6_mux.py           # Loudnorm + Auto-Ducking + Mux (-c:v copy + soft-sub)
 ├── web/
 │   ├── __init__.py
@@ -237,4 +237,4 @@ long_tieng/
 | **Phase 4** | Stage 4 (**ZeroTTS offline 48kHz**) & Stage 5 (Gap Borrowing + Time-Stretching + Overflow Retry) | **Done** | 113/113 câu ZeroTTS (`quangminh`) 0 lỗi; **113/113 câu đạt `1.00x`** (0 overflow) |
 | **Phase 5** | Stage 6 (Loudnorm + Auto-Ducking + Mux `-c:v copy` + soft-sub) & Full End-to-End Test | **Done** | Xuất `video_vidub.mp4` (`88.47 MB`, `533.30s`, H.264 + AAC `vie` + soft-sub) trong 51s |
 | **Phase 6** | **Auto-ViDub Web Studio** (FastAPI + React/Vite/Tailwind SPA + `agy.EXE` auto + `start_web.bat`) | **Done** | Build `frontend/dist/` (0 lỗi TS); kiểm thử live PASS |
-| **Phase 7** | **ZeroTTS 0.3.0 GPU + `synthesize_batch`** (`vendor/ZeroTTS`, OOM fallback `8→4→2→1→CPU`, Web UI controls) | **Done** | GTX 1050 Ti (`test_clip_30s`, 8 câu): GPU `batch=8` ~3s synthesis (8.2s tổng) vs CPU ~49s synthesis (~16× nhanh hơn), 0 OOM |
+| **Phase 7** | **ZeroTTS 0.3.0 GPU + `synthesize_batch` & Stage 5 NumPy Sync** (`vendor/ZeroTTS`, OOM fallback `8→4→2→1→CPU`, Web UI controls, NumPy in-place mixing) | **Done** | GTX 1050 Ti: Stage 4 GPU `batch=8` ~3s vs CPU ~49s (~16×); Stage 5 (113 câu, 8p53s): **~91s → 3.24s** (~28×), `test_clip_30s`: **0.20s** |

@@ -1,4 +1,4 @@
-"""Stage 5: Gap Borrowing, Pitch-Preserving Time-Stretching & Overflow Detection."""
+"""Stage 5: Gap Borrowing, Parallel Pitch-Preserving Time-Stretching & NumPy In-Place Mixing."""
 
 from __future__ import annotations
 
@@ -6,15 +6,17 @@ import json
 import math
 import shutil
 import subprocess
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import soundfile as sf
-from pydub import AudioSegment
 from rich.console import Console
 from rich.table import Table
 
-from src.config import AppConfig
+from src.config import AppConfig, compute_max_cpu_threads
 from src.stage3_translate import compute_max_syllables, count_vi_syllables
 from src.stage4_tts import TTS_RAW_DIRNAME
 
@@ -71,6 +73,8 @@ def _time_stretch_wav(
         "-hide_banner",
         "-loglevel",
         "error",
+        "-threads",
+        "1",
         "-i",
         str(src_wav),
         "-af",
@@ -103,13 +107,36 @@ def _get_audio_duration_sec(wav_path: Path) -> float:
     return float(info.frames) / float(info.samplerate)
 
 
+def _match_audio_format(clip: np.ndarray, seg_sr: int, target_sr: int, target_ch: int) -> np.ndarray:
+    """Ensure float32 2D array matches target sample rate and channel count."""
+    if clip.ndim == 1:
+        clip = clip[:, None]
+    if seg_sr != target_sr and clip.shape[0] > 0:
+        from scipy.signal import resample_poly
+
+        g = math.gcd(target_sr, seg_sr)
+        clip = resample_poly(clip, target_sr // g, seg_sr // g, axis=0).astype(np.float32, copy=False)
+
+    cur_ch = clip.shape[1]
+    if cur_ch == target_ch:
+        return clip
+    if cur_ch == 1 and target_ch > 1:
+        return np.repeat(clip, target_ch, axis=1)
+    if target_ch == 1 and cur_ch > 1:
+        return clip.mean(axis=1, keepdims=True)
+    if cur_ch > target_ch:
+        return clip[:, :target_ch]
+    pad = np.zeros((clip.shape[0], target_ch - cur_ch), dtype=np.float32)
+    return np.concatenate([clip, pad], axis=1)
+
+
 def run_stage5(
     workspace_dir: Path,
     cfg: AppConfig,
     *,
     force: bool = False,
 ) -> dict[str, Path]:
-    """Align TTS segments to source timeline with Gap Borrowing, time-stretching & overflow export."""
+    """Align TTS segments to source timeline with Gap Borrowing, parallel time-stretching & NumPy mixing."""
     translated_json = workspace_dir / "translated_vi.json"
     tts_dir = workspace_dir / TTS_RAW_DIRNAME
     if not translated_json.exists():
@@ -138,6 +165,8 @@ def run_stage5(
             "sync_report": sync_report_path,
         }
 
+    t_start = time.perf_counter()
+
     data = json.loads(translated_json.read_text(encoding="utf-8"))
     segments: list[dict[str, Any]] = sorted(
         data.get("segments", []), key=lambda s: int(s["id"])
@@ -159,26 +188,18 @@ def run_stage5(
     max_retries = cfg.stage3_translate.max_retries
 
     overflow_items: list[dict[str, Any]] = []
-    report_rows: list[dict[str, Any]] = []
-
-    table = Table(title="Stage 5 Sync Report (Gap Borrowing & Speed)", show_header=True, header_style="bold cyan")
-    table.add_column("ID", justify="right")
-    table.add_column("D_orig", justify="right")
-    table.add_column("D_max", justify="right")
-    table.add_column("D_tts", justify="right")
-    table.add_column("Ratio", justify="right")
-    table.add_column("Action")
+    stretch_jobs: list[dict[str, Any]] = []
 
     for idx, seg in enumerate(segments):
         seg_id = int(seg["id"])
-        t_start = float(seg["start"])
-        t_end = float(seg["end"])
-        d_orig = max(0.1, t_end - t_start)
+        t_seg_start = float(seg["start"])
+        t_seg_end = float(seg["end"])
+        d_orig = max(0.1, t_seg_end - t_seg_start)
 
         if idx + 1 < len(segments):
-            g_next = max(0.0, float(segments[idx + 1]["start"]) - t_end)
+            g_next = max(0.0, float(segments[idx + 1]["start"]) - t_seg_end)
         else:
-            g_next = max(0.0, total_video_sec - t_end)
+            g_next = max(0.0, total_video_sec - t_seg_end)
 
         borrow = max(0.0, min(g_next - s5.safety_gap_sec, s5.max_borrow_sec))
         d_max = d_orig + borrow
@@ -192,19 +213,17 @@ def run_stage5(
         d_tts = _get_audio_duration_sec(src_wav)
         ratio = d_tts / d_max if d_max > 0 else 1.0
         retry_count = int(seg.get("retry_count", 0))
-
         dst_wav = synced_dir / f"seg_{seg_id:04d}.wav"
 
         if d_tts <= d_max:
-            method = _time_stretch_wav(src_wav, dst_wav, 1.0, cfg)
+            target_speed = 1.0
             status = "OK"
-            action_str = f"[green]{method}[/green]"
+            target_syl = None
         elif ratio <= s5.max_normal_speed:
-            method = _time_stretch_wav(src_wav, dst_wav, ratio, cfg)
+            target_speed = ratio
             status = "STRETCHED"
-            action_str = f"[cyan]{method}[/cyan]"
+            target_syl = None
         elif retry_count < max_retries:
-            # Flag for Pass 2 Overflow Condensing
             cur_syl = count_vi_syllables(str(seg["tts_text"]))
             target_syl = max(
                 cfg.stage3_translate.min_syllables,
@@ -226,65 +245,115 @@ def run_stage5(
                     "target_max_syllables": int(target_syl),
                 }
             )
-            # Also produce temporary forced-speed file so preview is possible if needed
-            forced_speed = min(ratio, s5.max_forced_speed)
-            _time_stretch_wav(src_wav, dst_wav, forced_speed, cfg)
+            target_speed = min(ratio, s5.max_forced_speed)
             status = "OVERFLOW_RETRY"
-            action_str = f"[yellow]OVERFLOW -> Pass 2 (target <= {target_syl} âm tiết)[/yellow]"
         else:
-            forced_speed = min(ratio, s5.max_forced_speed)
-            method = _time_stretch_wav(src_wav, dst_wav, forced_speed, cfg)
+            target_speed = min(ratio, s5.max_forced_speed)
             status = "FORCED_MAX_SPEED"
+            target_syl = None
+
+        stretch_jobs.append(
+            {
+                "seg_id": seg_id,
+                "start": t_seg_start,
+                "end": t_seg_end,
+                "d_orig": d_orig,
+                "d_max": d_max,
+                "d_tts": d_tts,
+                "ratio": ratio,
+                "retry_count": retry_count,
+                "src_wav": src_wav,
+                "dst_wav": dst_wav,
+                "target_speed": target_speed,
+                "status": status,
+                "target_syl": target_syl,
+            }
+        )
+
+    def _run_stretch(job: dict[str, Any]) -> tuple[str, float]:
+        method = _time_stretch_wav(job["src_wav"], job["dst_wav"], job["target_speed"], cfg)
+        final_dur = _get_audio_duration_sec(job["dst_wav"])
+        return method, final_dur
+
+    max_workers = max(1, compute_max_cpu_threads(cfg))
+    if max_workers > 1 and len(stretch_jobs) > 1:
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            stretch_results = list(pool.map(_run_stretch, stretch_jobs))
+    else:
+        stretch_results = [_run_stretch(j) for j in stretch_jobs]
+
+    report_rows: list[dict[str, Any]] = []
+    table = Table(title="Stage 5 Sync Report (Gap Borrowing & Speed)", show_header=True, header_style="bold cyan")
+    table.add_column("ID", justify="right")
+    table.add_column("D_orig", justify="right")
+    table.add_column("D_max", justify="right")
+    table.add_column("D_tts", justify="right")
+    table.add_column("Ratio", justify="right")
+    table.add_column("Action")
+
+    for job, (method, final_dur) in zip(stretch_jobs, stretch_results):
+        status = job["status"]
+        if status == "OK":
+            action_str = f"[green]{method}[/green]"
+        elif status == "STRETCHED":
+            action_str = f"[cyan]{method}[/cyan]"
+        elif status == "OVERFLOW_RETRY":
+            action_str = f"[yellow]OVERFLOW -> Pass 2 (target <= {job['target_syl']} âm tiết)[/yellow]"
+        else:
             action_str = f"[magenta]FORCED {method}[/magenta]"
 
-        final_dur = _get_audio_duration_sec(dst_wav)
         report_rows.append(
             {
-                "id": seg_id,
-                "start": t_start,
-                "end": t_end,
-                "d_orig": round(d_orig, 3),
-                "d_max": round(d_max, 3),
-                "d_tts": round(d_tts, 3),
+                "id": job["seg_id"],
+                "start": job["start"],
+                "end": job["end"],
+                "d_orig": round(job["d_orig"], 3),
+                "d_max": round(job["d_max"], 3),
+                "d_tts": round(job["d_tts"], 3),
                 "d_synced": round(final_dur, 3),
-                "ratio": round(ratio, 3),
-                "retry_count": retry_count,
+                "ratio": round(job["ratio"], 3),
+                "retry_count": job["retry_count"],
                 "status": status,
-                "synced_file": dst_wav.name,
+                "synced_file": job["dst_wav"].name,
             }
         )
         table.add_row(
-            str(seg_id),
-            f"{d_orig:.2f}s",
-            f"{d_max:.2f}s",
-            f"{d_tts:.2f}s",
-            f"{ratio:.2f}x",
+            str(job["seg_id"]),
+            f"{job['d_orig']:.2f}s",
+            f"{job['d_max']:.2f}s",
+            f"{job['d_tts']:.2f}s",
+            f"{job['ratio']:.2f}x",
             action_str,
         )
 
     console.print(table)
 
-    # Assemble synced_vi_vocals.wav on a silent canvas matching original video duration
+    # Assemble synced_vi_vocals.wav via single pre-allocated NumPy float32 buffer (O(total_samples))
     sr = cfg.stage1_separate.sample_rate
     ch = cfg.stage1_separate.channels
-    canvas_ms = int(round(max(total_video_sec, float(segments[-1]["end"]) + 0.5) * 1000))
-    canvas = AudioSegment.silent(duration=canvas_ms, frame_rate=sr).set_channels(ch).set_sample_width(2)
+    max_end_sec = max(
+        total_video_sec,
+        float(segments[-1]["end"]) + 0.5,
+        max((row["start"] + row["d_synced"] for row in report_rows), default=0.0) + 0.1,
+    )
+    canvas_samples = max(1, int(math.ceil(max_end_sec * sr)))
+    canvas = np.zeros((canvas_samples, ch), dtype=np.float32)
 
     for row in report_rows:
         seg_wav = synced_dir / row["synced_file"]
-        clip = (
-            AudioSegment.from_wav(str(seg_wav))
-            .set_frame_rate(sr)
-            .set_channels(ch)
-            .set_sample_width(2)
-        )
-        pos_ms = max(0, int(round(float(row["start"]) * 1000)))
-        if pos_ms + len(clip) > len(canvas):
-            extra = (pos_ms + len(clip)) - len(canvas)
-            canvas += AudioSegment.silent(duration=extra, frame_rate=sr).set_channels(ch).set_sample_width(2)
-        canvas = canvas.overlay(clip, position=pos_ms)
+        clip, seg_sr = sf.read(str(seg_wav), dtype="float32", always_2d=True)
+        if clip.size == 0:
+            continue
+        clip = _match_audio_format(clip, int(seg_sr), sr, ch)
+        pos = max(0, int(round(float(row["start"]) * sr)))
+        end = pos + clip.shape[0]
+        if end > canvas.shape[0]:
+            extra = np.zeros((end - canvas.shape[0], ch), dtype=np.float32)
+            canvas = np.concatenate([canvas, extra], axis=0)
+        canvas[pos:end] += clip
 
-    canvas.export(str(synced_vocals_path), format="wav")
+    np.clip(canvas, -1.0, 1.0, out=canvas)
+    sf.write(str(synced_vocals_path), canvas, sr, subtype="PCM_16")
 
     sync_report_path.write_text(
         json.dumps(
@@ -304,6 +373,7 @@ def run_stage5(
         "sync_report": sync_report_path,
     }
 
+    elapsed = time.perf_counter() - t_start
     if overflow_items:
         overflow_in_path.write_text(
             json.dumps({"retry_segments": overflow_items}, ensure_ascii=False, indent=2),
@@ -311,7 +381,7 @@ def run_stage5(
         )
         outputs["overflow_in"] = overflow_in_path
         console.print(
-            f"[bold yellow]Phát hiện {len(overflow_items)} segment tràn giờ (R > {s5.max_normal_speed}x)![/bold yellow]\n"
+            f"[bold yellow]Phát hiện {len(overflow_items)} segment tràn giờ (R > {s5.max_normal_speed}x) ({elapsed:.2f}s)![/bold yellow]\n"
             f"  - Đã xuất: {overflow_in_path}\n"
             f"  - Hãy dùng Gemini Helium Low + `prompts/stage3_condense.md` rút gọn ra `overflow_out.json`, "
             f"sau đó chạy: `apply-overflow` -> `tts` -> `sync --force`."
@@ -320,7 +390,7 @@ def run_stage5(
         if overflow_in_path.exists():
             overflow_in_path.unlink(missing_ok=True)
         console.print(
-            f"[bold green]Stage 5 hoàn thành (0 overflow)![/bold green]\n"
+            f"[bold green]Stage 5 hoàn thành trong {elapsed:.2f}s (0 overflow)![/bold green]\n"
             f"  - synced_vi_vocals.wav: {synced_vocals_path}\n"
             f"  - sync_report.json:     {sync_report_path}"
         )

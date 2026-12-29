@@ -14,6 +14,7 @@ Hệ thống tự động hóa hoàn toàn quy trình **lồng tiếng Việt ch
 - **ZeroTTS 0.3.0 Offline 48kHz — GPU PyTorch + Batching (`zeroweight-ai/ZeroTTS`):** Chạy 100% trên máy không lo rate-limit, hỗ trợ **GPU PyTorch (`device="auto"/"cuda"`) + `synthesize_batch` ("Many texts at once", mặc định `batch_size=8`, nhanh gấp ~16× CPU trên GTX 1050 Ti)**, tự động fallback OOM (`8 → 4 → 2 → 1 → CPU ONNX`), tích hợp sẵn **8 giọng Việt**:
   - **Nam:** `quangminh` (mặc định), `huuduc`, `giahuy`, `tiendat`
   - **Nữ:** `maichi`, `baotrang`, `hamy`, `kimoanh`
+- **Stage 5 Sync siêu tốc (NumPy In-Place Mixing + Parallel Stretch):** Thay vòng lặp `pydub.overlay` bằng cộng dồn mảng NumPy cấp phát 1 lần và song song hóa `atempo` (`ThreadPoolExecutor`), rút thời gian ghép 113 segments (8p53s) từ **~91s xuống 3.24s** (~28× nhanh hơn).
 - **Resumable Checkpoints:** Lưu đầy đủ checkpoint từng stage vào `workspace/<video_slug>/`; dễ dàng chạy lại từ bất kỳ stage nào (ví dụ chỉ đổi giọng đọc từ Stage 4 mà không phải tách giọng/nhận diện lại).
 
 ---

@@ -1,8 +1,8 @@
 # PROJECT_STATE — Auto-ViDub Pipeline & Web Studio
 
-**Cập nhật lần cuối:** 2026-12-28  
+**Cập nhật lần cuối:** 2026-12-29  
 **Phiên bản PRD đồng bộ:** v3.1 (`PRD_Auto_ViDub_Pipeline.md`)  
-**Trạng thái dự án:** **HOÀN THÀNH TOÀN BỘ 6 PHASE + NÂNG CẤP ZEROTTS GPU & BATCHING (`feat/zerotts-gpu`)**
+**Trạng thái dự án:** **HOÀN THÀNH TOÀN BỘ 6 PHASE + NÂNG CẤP ZEROTTS GPU/BATCH & TỐI ƯU STAGE 5 (`feat/zerotts-gpu`)**
 
 ---
 
@@ -26,7 +26,7 @@
 | **Phase 4** | Stage 4 (**ZeroTTS offline 48kHz**) & Stage 5 (Gap Borrowing + Time-Stretching + Overflow Retry) | **Done** | 113/113 câu ZeroTTS (`quangminh`) 0 lỗi; **113/113 câu đạt `1.00x`** (0 overflow) |
 | **Phase 5** | Stage 6 (`loudnorm` + `sidechaincompress` Auto-Ducking + Mux `-c:v copy` + soft-sub) | **Done** | Xuất `video_vidub.mp4` (`88.47 MB`, `533.30s`) trong 51s |
 | **Phase 6** | **Auto-ViDub Web Studio** (FastAPI + React/Vite/Tailwind SPA + `agy.EXE` 3 luồng + `.bat` launchers) | **Done** | Build `frontend/dist/` (0 lỗi TS); kiểm thử live & API PASS |
-| **Phase 7** | **ZeroTTS 0.3.0 GPU + `synthesize_batch`** (PyTorch `model.safetensors`, OOM fallback `8→4→2→1→CPU`, UI controls) | **Done** | GTX 1050 Ti (`test_clip_30s`, 8 câu): **GPU batch=8 ~3s synthesis (8.2s tổng)** vs **CPU ONNX ~49s synthesis** (~16× nhanh hơn), 0 OOM |
+| **Phase 7** | **ZeroTTS 0.3.0 GPU + `synthesize_batch` & Stage 5 NumPy Sync** (PyTorch `model.safetensors`, OOM fallback `8→4→2→1→CPU`, UI controls, NumPy in-place mixing) | **Done** | GTX 1050 Ti: Stage 4 GPU `batch=8` **~3s synthesis** vs CPU **~49s** (~16×); Stage 5 (113 câu, 8p53s): **~91s → 3.24s** (~28×), `test_clip_30s`: **0.20s** |
 
 ---
 
@@ -39,7 +39,7 @@
   - **Chế độ CPU ONNX (`device: "cpu"`):** Giữ nguyên cơ chế giới hạn luồng `intra_op_num_threads` theo `max_cpu_percent`.
   - Tích hợp **`zerotts.normalize_vi_text()`**, 8 giọng tích hợp (Nam: `quangminh`, `huuduc`, `giahuy`, `tiendat`; Nữ: `maichi`, `baotrang`, `hamy`, `kimoanh`), cắt khoảng lặng `pydub`, lưu cache content-hash + `device`/`batch_size`/`normalized_text` trong `tts_raw/tts_manifest.json`.
 - **Giới hạn CPU (`max_cpu_percent: 80`, `low_priority: true`):** Khóa cứng affinity ở cấp Windows Kernel (`SetProcessAffinityMask = 0b111` → 3/4 luồng = tối đa 75% CPU), hạ ưu tiên `BELOW_NORMAL_PRIORITY_CLASS`, truyền `intra_op_num_threads=3` cho ZeroTTS và `-threads 3` cho FFmpeg để máy không giật lag khi chạy nền.
-- **Stage 5 (`src/stage5_sync.py`):** Gap Borrowing + `pyrubberband` (fallback tự động FFmpeg `atempo`), tự xuất `overflow_in.json` khi $R > 1.25\times$.
+- **Stage 5 (`src/stage5_sync.py`):** Gap Borrowing + song song hóa `pyrubberband` / FFmpeg `atempo` (`ThreadPoolExecutor` tôn trọng giới hạn CPU 80%) + ghép `synced_vi_vocals.wav` bằng **NumPy in-place mixing** (1 mảng `float32` cấp phát sẵn thay cho vòng lặp `pydub.overlay` $O(N \times L)$, rút thời gian ghép 113 câu từ **~91s xuống 3.24s**), tự xuất `overflow_in.json` khi $R > 1.25\times$.
 - **Stage 6 (`src/stage6_mux.py`):** `loudnorm -14.0 LUFS` + `sidechaincompress` Auto-Ducking + `alimiter=limit=0.95` + mux `-c:v copy` + AAC `192k` (`vie`) + soft-sub `vi.srt` (`mov_text`, `vie`).
 - **Web Studio (`web/app.py`, `web/job_manager.py`, `frontend/`):**
   - Hàng đợi **1 job hoạt động tại 1 thời điểm** (an toàn VRAM 4 GB), hỗ trợ Hủy (Cancel) & Chạy lại từ Stage bất kỳ (Resumable).

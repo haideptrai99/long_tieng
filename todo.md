@@ -50,4 +50,5 @@
 - [x] Cập nhật Web Studio (`web/app.py`, `web/job_manager.py`, `frontend/src/api.ts`, `frontend/src/components/UploadConfigCard.tsx`) thêm bộ chọn Thiết bị ZeroTTS & Batch size GPU và build `frontend/dist/` (0 lỗi TS)
 - [x] Cập nhật `start_web.bat` & `stop_web.bat` (chuẩn CRLF, mặc định cổng `8001` tránh đụng cổng `8000` của `main`, hỗ trợ biến `PORT`)
 - [x] Benchmark thực tế trên GTX 1050 Ti (`test_clip_30s`, 8 câu): GPU `batch=8` ~3s synthesis (8.2s tổng) vs CPU ONNX ~49s synthesis (~16× nhanh hơn), 0 OOM, cache hit 8/8
+- [x] Tối ưu Stage 5 (`src/stage5_sync.py`): thay thế vòng lặp `pydub.AudioSegment.overlay` bằng **NumPy in-place mixing** (`soundfile` + `scipy` resample fallback) & song song hóa time-stretching (`ThreadPoolExecutor`), rút thời gian ghép 113 segments (8p53s) từ **~91s xuống 3.24s** (~28× nhanh hơn; `test_clip_30s`: **0.20s**)
 - [x] Đồng bộ toàn bộ 5 file tài liệu (`PROJECT_STATE.md`, `PRD_Auto_ViDub_Pipeline.md`, `PRD_Auto_ViDub_Web_Studio.md`, `todo.md`, `README.md`)
