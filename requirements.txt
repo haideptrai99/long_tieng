@@ -1,3 +1,9 @@
+# Auto-ViDub Pipeline & Web Studio — Python Dependencies
+# Lưu ý GPU (GTX 1050 Ti sm_61 / CUDA 12.4):
+#   Cài trước PyTorch CUDA 12.4 để giữ hỗ trợ Pascal sm_61:
+#   pip install torch==2.6.0+cu124 torchaudio==2.6.0+cu124 torchvision==0.21.0+cu124 sympy==1.13.1 --index-url https://download.pytorch.org/whl/cu124
+#   Hoặc chạy 1 lệnh tự động: .\setup_worktree.ps1
+
 # Core CLI, Validation & Config (Phase 1)
 typer>=0.12.0
 rich>=13.7.0
@@ -8,21 +14,28 @@ python-dotenv>=1.0.1
 # Media I/O (Phase 2-6)
 ffmpeg-python>=0.2.0
 
-# Stage 1: Vocal / BGM Separation (Phase 2)
+# Stage 1: Vocal / BGM Separation (Chunked Demucs GPU)
 demucs>=4.0.1
 
-# Stage 2: ASR & Forced Alignment (Phase 2)
+# Stage 2: ASR & Forced Alignment
+# - Mặc định: TinyASR (Rust SIMD CLI tại tools/tinyasr_cli — 0 dependency Python)
+# - Tùy chọn 2: WhisperX GPU int8
 whisperx>=3.1.5
 
-# Stage 4: Vietnamese TTS (ZeroTTS local ONNX) & Silence Trimming (Phase 4)
+# Stage 4: Vietnamese TTS (ZeroTTS 0.3.0 GPU/Batch & Silence Trimming)
+# Khuyến nghị cài editable từ vendor/ZeroTTS để có PyTorch GPU + synthesize_batch:
+#   pip install -e "vendor/ZeroTTS[torch]"
 zerotts>=0.1.0
+safetensors>=0.4.5
+huggingface_hub>=0.25.0
 pydub>=0.25.1
 
-# Stage 5: Pitch-Preserving Time-Stretching (Phase 4)
-# Lưu ý: pyrubberband cần binary rubberband-cli trên PATH; pipeline tự động fallback sang FFmpeg atempo nếu không có.
+# Stage 5: Sync Engine (NumPy In-Place Mixing + Parallel Time-Stretching)
+# Lưu ý: pyrubberband cần binary rubberband-cli trên PATH; pipeline tự fallback sang FFmpeg atempo nếu không có.
 pyrubberband>=0.4.0
 soundfile>=0.12.1
 numpy>=1.26.0
+scipy>=1.14.0
 
 # Web Studio Backend (FastAPI + Uvicorn)
 fastapi>=0.115.0

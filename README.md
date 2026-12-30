@@ -35,6 +35,12 @@ Hệ thống tự động hóa hoàn toàn quy trình **lồng tiếng Việt ch
 
 ## Cài đặt Nhanh (Windows PowerShell)
 
+**Cách nhanh nhất (1 lệnh tự động từ A → Z — clone `vendor/`, build Rust `tinyasr_cli`, cài `.venv` CUDA 12.4 & `frontend/`):**
+```powershell
+.\setup_worktree.ps1
+```
+
+**Hoặc cài thủ công từng bước:**
 ```powershell
 # 1. Tạo và kích hoạt môi trường ảo
 python -m venv .venv
