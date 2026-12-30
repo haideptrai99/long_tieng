@@ -33,6 +33,10 @@ stage1_separate:
   skip_separate_bg_db: -18.0
 
 stage2_transcribe:
+  # "tinyasr" (mặc định: Rust SIMD INT4 siêu nhanh, 0 MB VRAM, ~45 MB RAM) | "whisperx" (GPU CUDA medium)
+  asr_engine: "tinyasr"
+  tinyasr_beam: 4
+  tinyasr_models_dir: "vendor/tinyasr_models"
   # Với GTX 1050 Ti (4GB VRAM), mặc định "medium" + batch_size=2 giữ VRAM < 2.2GB (tránh WDDM swap sang RAM)
   model_size: "medium"
   language: "en"

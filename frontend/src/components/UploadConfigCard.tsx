@@ -40,6 +40,7 @@ export function UploadConfigCard({
   const [dragOver, setDragOver] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const [asrEngine, setAsrEngine] = useState(config.defaults.asr_engine || "tinyasr");
   const [voice, setVoice] = useState(config.defaults.voice);
   const [ttsDevice, setTtsDevice] = useState(config.defaults.tts_device || "auto");
   const [ttsBatchSize, setTtsBatchSize] = useState(config.defaults.tts_batch_size || 8);
@@ -83,6 +84,7 @@ export function UploadConfigCard({
     try {
       await onStartJob({
         video_path: selectedPath,
+        asr_engine: asrEngine,
         voice,
         tts_device: ttsDevice,
         tts_batch_size: ttsDevice === "cpu" ? 1 : ttsBatchSize,
@@ -192,6 +194,25 @@ export function UploadConfigCard({
 
       {/* Voice & Stage options */}
       <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <div className="sm:col-span-2">
+          <label className="mb-1 block text-xs font-medium text-slate-400">
+            Engine Nhận diện giọng nói (Stage 2 ASR)
+          </label>
+          <select
+            value={asrEngine}
+            onChange={(e) => setAsrEngine(e.target.value)}
+            className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 focus:border-indigo-500 focus:outline-none"
+          >
+            <option value="tinyasr">
+              TinyASR (Mặc định · Siêu nhanh CPU SIMD, 0 VRAM)
+              {!config.environment.tinyasr_ready ? " [Chưa build CLI]" : ""}
+            </option>
+            <option value="whisperx">
+              WhisperX {config.environment.whisper_model} (GPU CUDA · Chính xác cao cho thuật ngữ chuyên ngành)
+            </option>
+          </select>
+        </div>
+
         <div>
           <label className="mb-1 block text-xs font-medium text-slate-400">
             Giọng đọc ZeroTTS (48kHz Offline)
@@ -219,7 +240,7 @@ export function UploadConfigCard({
             className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 focus:border-indigo-500 focus:outline-none"
           >
             <option value={1}>Stage 1 — Chạy đầy đủ từ đầu (tự skip checkpoint)</option>
-            <option value={2}>Stage 2 — Bắt đầu từ WhisperX ASR</option>
+            <option value={2}>Stage 2 — Bắt đầu từ Nhận diện giọng nói (ASR)</option>
             <option value={3}>Stage 3 — Dịch lại bằng agy.EXE</option>
             <option value={4}>Stage 4 — Đổi giọng đọc ZeroTTS</option>
             <option value={5}>Stage 5 — Khớp nhịp Sync Engine</option>

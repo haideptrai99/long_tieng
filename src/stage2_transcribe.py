@@ -1,4 +1,4 @@
-"""Stage 2: Speech-to-Text, Forced Alignment & Smart Segmentation (WhisperX)."""
+"""Stage 2: Speech-to-Text, Forced Alignment & Smart Segmentation (TinyASR / WhisperX)."""
 
 from __future__ import annotations
 
@@ -6,12 +6,14 @@ import gc
 import json
 import os
 import re
+import threading
 from pathlib import Path
 from typing import Any
 
 from rich.console import Console
 
 from src.config import AppConfig
+from src.stage2_tinyasr import transcribe_words_with_tinyasr
 
 console = Console()
 
@@ -227,31 +229,11 @@ def _clear_cuda() -> None:
         pass
 
 
-def run_stage2(
+def _run_whisperx_words(
     vocals_path: Path,
-    workspace_dir: Path,
     cfg: AppConfig,
-    *,
-    force: bool = False,
-) -> dict[str, Path]:
-    """Transcribe vocals with WhisperX, align word timestamps, and export source.json & source.srt."""
-    if not vocals_path.exists():
-        raise FileNotFoundError(
-            f"Không tìm thấy file vocals tại {vocals_path}. Hãy chạy Stage 1 (`separate`) trước."
-        )
-
-    workspace_dir.mkdir(parents=True, exist_ok=True)
-    source_json_path = workspace_dir / "source.json"
-    source_srt_path = workspace_dir / "source.srt"
-
-    if not force and source_json_path.exists() and source_srt_path.exists():
-        console.print(
-            f"[green]Stage 2 đã hoàn thành trước đó (checkpoint tồn tại). Dùng --force để chạy lại.[/green]\n"
-            f"  - source.json: {source_json_path}\n"
-            f"  - source.srt:  {source_srt_path}"
-        )
-        return {"source_json": source_json_path, "source_srt": source_srt_path}
-
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Run WhisperX transcription + forced alignment and return word timestamps + metadata."""
     # PyTorch 2.6 defaults weights_only=True which can break pyannote VAD checkpoint loading in WhisperX
     os.environ.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
     os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "max_split_size_mb:128")
@@ -351,9 +333,83 @@ def run_stage2(
         console.print("[yellow]Không thể chạy Forced Alignment, dùng timestamp cấp đoạn từ WhisperX.[/yellow]")
         aligned_result = result
 
+    words = _extract_aligned_words(aligned_result)
+    meta = {
+        "engine": "whisperx",
+        "language": detected_lang,
+        "model_size": s2.model_size,
+        "device_used": f"{used_device} ({used_compute})",
+    }
+    return words, meta
+
+
+def run_stage2(
+    vocals_path: Path,
+    workspace_dir: Path,
+    cfg: AppConfig,
+    *,
+    asr_engine: str | None = None,
+    force: bool = False,
+    cancel_event: threading.Event | None = None,
+) -> dict[str, Path]:
+    """Transcribe vocals (TinyASR or WhisperX), align word timestamps, and export source.json & source.srt."""
+    if not vocals_path.exists():
+        raise FileNotFoundError(
+            f"Không tìm thấy file vocals tại {vocals_path}. Hãy chạy Stage 1 (`separate`) trước."
+        )
+
+    workspace_dir.mkdir(parents=True, exist_ok=True)
+    source_json_path = workspace_dir / "source.json"
+    source_srt_path = workspace_dir / "source.srt"
+
+    if not force and source_json_path.exists() and source_srt_path.exists():
+        console.print(
+            f"[green]Stage 2 đã hoàn thành trước đó (checkpoint tồn tại). Dùng --force để chạy lại.[/green]\n"
+            f"  - source.json: {source_json_path}\n"
+            f"  - source.srt:  {source_srt_path}"
+        )
+        return {"source_json": source_json_path, "source_srt": source_srt_path}
+
+    s2 = cfg.stage2_transcribe
+    engine = (asr_engine or s2.asr_engine or "tinyasr").strip().lower()
+    if engine not in {"tinyasr", "whisperx", "auto"}:
+        raise ValueError(f"ASR engine không hợp lệ: '{engine}'. Chỉ hỗ trợ: tinyasr | whisperx.")
+
+    # Optional context hint from video filename (stage1_meta.json) for TinyASR OOV biasing
+    context_hint: str | None = None
+    meta_s1_path = workspace_dir / "stage1_meta.json"
+    if meta_s1_path.exists():
+        try:
+            vp = json.loads(meta_s1_path.read_text(encoding="utf-8")).get("video_path", "")
+            if vp:
+                context_hint = Path(vp).stem
+        except Exception:
+            pass
+
+    if engine in {"tinyasr", "auto"}:
+        try:
+            words, meta = transcribe_words_with_tinyasr(
+                vocals_path,
+                cfg,
+                language=s2.language,
+                context=context_hint,
+                cancel_event=cancel_event,
+            )
+        except InterruptedError:
+            raise
+        except Exception as exc:
+            if engine == "auto":
+                console.print(
+                    f"[yellow]TinyASR lỗi ({exc}), tự động fallback sang WhisperX...[/yellow]"
+                )
+                words, meta = _run_whisperx_words(vocals_path, cfg)
+            else:
+                raise
+    else:
+        words, meta = _run_whisperx_words(vocals_path, cfg)
+
     # Stage 2.3: Smart Segmentation
     console.print("[cyan]Stage 2.3:[/cyan] Chạy Smart Segmentation xuất source.json & source.srt...")
-    words = _extract_aligned_words(aligned_result)
     segments = smart_segment_words(
         words,
         min_sec=s2.min_segment_sec,
@@ -362,9 +418,10 @@ def run_stage2(
     )
 
     payload = {
-        "language": detected_lang,
-        "model_size": s2.model_size,
-        "device_used": f"{used_device} ({used_compute})",
+        "engine": meta["engine"],
+        "language": meta["language"],
+        "model_size": meta["model_size"],
+        "device_used": meta["device_used"],
         "segment_count": len(segments),
         "segments": segments,
     }
@@ -375,7 +432,8 @@ def run_stage2(
     _write_srt(segments, source_srt_path)
 
     console.print(
-        f"[bold green]Stage 2 hoàn thành![/bold green] Tổng cộng [bold]{len(segments)}[/bold] segments.\n"
+        f"[bold green]Stage 2 hoàn thành![/bold green] Engine=[bold]{meta['engine']}[/bold], "
+        f"tổng cộng [bold]{len(segments)}[/bold] segments.\n"
         f"  - source.json: {source_json_path}\n"
         f"  - source.srt:  {source_srt_path}"
     )

@@ -1,14 +1,15 @@
 # PROJECT_STATE — Auto-ViDub Pipeline & Web Studio
 
-**Cập nhật lần cuối:** 2026-12-29  
-**Phiên bản PRD đồng bộ:** v3.1 (`PRD_Auto_ViDub_Pipeline.md`)  
-**Trạng thái dự án:** **HOÀN THÀNH TOÀN BỘ 6 PHASE + NÂNG CẤP ZEROTTS GPU/BATCH & TỐI ƯU STAGE 5 (`feat/zerotts-gpu`)**
+**Cập nhật lần cuối:** 2026-12-30  
+**Phiên bản PRD đồng bộ:** v3.2 (`PRD_Auto_ViDub_Pipeline.md`)  
+**Trạng thái dự án:** **HOÀN THÀNH TOÀN BỘ 8 PHASE — BAO GỒM ZEROTTS GPU/BATCH, STAGE 5 NUMPY SYNC, STAGE 1 CHUNKED DEMUCS & STAGE 2 TINYASR RUST SIMD (`feat/tinyasr-new`)**
 
 ---
 
 ## 1. Thông tin Môi trường (Windows)
-- **Workspace (Worktree):** `d:\long_tieng-zerotts-gpu` (branch `feat/zerotts-gpu`, tách biệt với `d:\long_tieng` `main`)
+- **Workspace (Worktree):** `d:\long_tieng-zerotts-gpu` (branch `feat/tinyasr-new`, tách biệt với `d:\long_tieng` `main`)
 - **ZeroTTS Source:** `vendor/ZeroTTS` (gitignored, clone từ `https://github.com/zeroweight-ai/ZeroTTS`, `zerotts==0.3.0` cài editable `pip install -e "vendor/ZeroTTS[torch]"`)
+- **TinyASR Source & Native CLI:** `vendor/tinyasr` (gitignored, clone từ `https://github.com/dkaraush/tinyasr`, Apache-2.0) + Rust CLI `tools/tinyasr_cli/target/release/tinyasr_cli.exe` (`cargo 1.101.0` / `rustc 1.101.0`, build với `RUSTFLAGS="-C target-cpu=native"`) + model giải nén tại `vendor/tinyasr_models/`
 - **Python:** `3.12.10` (môi trường ảo `.venv/` độc lập — đã cài đầy đủ AI/Audio + FastAPI/Uvicorn + `zerotts[torch]`)
 - **Node.js & npm:** `v24.16.0` / `12.2.3` (dùng để build `frontend/` → `frontend/dist/`)
 - **FFmpeg & FFprobe:** `9.0.2-full_build-www.gyan.dev` (trên `PATH`)
@@ -27,12 +28,15 @@
 | **Phase 5** | Stage 6 (`loudnorm` + `sidechaincompress` Auto-Ducking + Mux `-c:v copy` + soft-sub) | **Done** | Xuất `video_vidub.mp4` (`88.47 MB`, `533.30s`) trong 51s |
 | **Phase 6** | **Auto-ViDub Web Studio** (FastAPI + React/Vite/Tailwind SPA + `agy.EXE` 3 luồng + `.bat` launchers) | **Done** | Build `frontend/dist/` (0 lỗi TS); kiểm thử live & API PASS |
 | **Phase 7** | **ZeroTTS 0.3.0 GPU + `synthesize_batch`, Stage 5 NumPy Sync & Stage 1 Chunked Demucs** (`model.safetensors`, OOM fallback, NumPy in-place mixing, chunk 600s + crossfade 2s) | **Done** | GTX 1050 Ti: Stage 4 GPU `batch=8` **~3s** vs CPU **~49s** (~16×); Stage 5 (113 câu): **~91s → 3.24s** (~28×); Stage 1 Chunked Demucs PASS 0-sample drift (`1,323,008` frames) |
+| **Phase 8** | **Stage 2 TinyASR Rust SIMD INT4 (Mặc định, Song song WhisperX)** (`tools/tinyasr_cli`, `src/stage2_tinyasr.py`, auto-gunzip/download model, CLI `--asr-engine`, Web Studio dropdown) | **Done** | Full 8p53s (`533.2s`): TinyASR **27.81s** decode (**29.55s** tổng, `RTF = 0.052`, **0 MB VRAM**, 116 segments) vs WhisperX **~2p14s** (~4.5× nhanh hơn); WhisperX fallback PASS trên `test_clip_30s` |
 
 ---
 
 ## 3. Kiến trúc Runtime & Tối ưu đã Áp dụng
 - **Stage 1 (`src/stage1_separate.py`):** Demucs `htdemucs` trên GPU GTX 1050 Ti với `PYTORCH_CUDA_ALLOC_CONF=max_split_size_mb:128`, `--shifts 0`, `--overlap 0.15`, `-j 1`, `--segment 5` (tự động fallback `5s → 4s → 3s → CPU`). Tự động kích hoạt **Chunked Demucs** (`chunk_sec: 600`, `chunk_overlap_sec: 2.0`) cho video dài > 10 phút: giữ RAM ~2 GB trên máy 16 GB RAM (tránh treo máy trên video 92 phút), lưu checkpoint từng chunk, hỗ trợ `cancel_event`, và ghép streaming crossfade tuyến tính (khớp chính xác 0-sample).
-- **Stage 2 (`src/stage2_transcribe.py`):** WhisperX `medium` trên `cuda` (`compute_type="int8"`), tự động giới hạn `batch_size <= 2` cho GPU `<= 4.5 GB` VRAM (chống WDDM swap sang RAM), `TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1`.
+- **Stage 2 (`src/stage2_transcribe.py` & `src/stage2_tinyasr.py`):** Hỗ trợ dual-engine qua `asr_engine` (`"tinyasr"` mặc định | `"whisperx"` | `"auto"`):
+  - **TinyASR (`asr_engine: "tinyasr"`, mặc định):** Gọi native Rust CLI `tools/tinyasr_cli/target/release/tinyasr_cli.exe` (0 dependency, thuần CPU SIMD INT4, **0 MB VRAM**, streaming sliding-window ~2–3 MB audio RAM, `beam=4`, `--threads` tôn trọng trần `max_cpu_percent: 80`, hỗ trợ `cancel_event` & context biasing từ tên video). Tự động giải nén từ `vendor/tinyasr/models/` hoặc tải on-demand từ HuggingFace/GitHub vào `vendor/tinyasr_models/`. Xuất word-level timestamps kèm dấu câu đổ thẳng vào `smart_segment_words()` (full 8p53s chỉ tốn **27.81s**, `RTF = 0.052`, 116 segments).
+  - **WhisperX (`asr_engine: "whisperx"`):** Giữ nguyên toàn bộ pipeline WhisperX `medium` trên `cuda` (`compute_type="int8"`), tự động giới hạn `batch_size <= 2` cho GPU `<= 4.5 GB` VRAM (chống WDDM swap sang RAM), `TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1`.
 - **Stage 3 (`src/stage3_translate.py` & `src/stage3_auto_agy.py`):** Hỗ trợ cả dịch thủ công qua Antigravity lẫn chạy tự động bằng `agy.EXE` song song `3` luồng (`--effort low --disable-slash-commands --output-format text`), tự trích xuất JSON, kiểm duyệt Pydantic và tự retry tối đa `2` lần nếu lỗi schema cho cả Pass 1 & Pass 2. Prompt bắt buộc **đồng nhất 100% nội dung giữa `vi_text` và `tts_text`**, `syllables_per_sec: 4.8`, và khoảng mục tiêu **`min_target_syllables` (`80%`) – `max_syllables` (`100%`)** để tránh dịch quá cụt gây hụt giọng.
 - **Stage 4 (`src/stage4_tts.py`):** Dùng **`zeroweight-ai/ZeroTTS` 0.3.0** (`vendor/ZeroTTS`, 48kHz 100% offline):
   - **Chế độ GPU PyTorch (`device: "auto" | "cuda"`, `model.safetensors`):** Hỗ trợ **`synthesize_batch` ("Many texts at once")** với mặc định `batch_size: 8` tối ưu cho GTX 1050 Ti 4 GB VRAM (chạy khi `cfg_scale <= 1.0`), tự dọn CUDA cache trước/sau Stage 4, và tự động fallback theo bậc **`8 → 4 → 2 → 1 → CPU ONNX`** nếu gặp CUDA OOM hoặc lỗi khởi tạo GPU.
@@ -44,7 +48,7 @@
 - **Web Studio (`web/app.py`, `web/job_manager.py`, `frontend/`):**
   - Hàng đợi **1 job hoạt động tại 1 thời điểm** (an toàn VRAM 4 GB), hỗ trợ Hủy (Cancel) & Chạy lại từ Stage bất kỳ (Resumable).
   - Live log realtime qua SSE (`/api/jobs/{id}/events`), upload streaming (`/api/upload`), phát video HTTP Range (`/api/projects/{slug}/video`), phụ đề WebVTT/SRT (`/api/projects/{slug}/subtitle/{lang}`), lịch sử dự án `workspace/` (`/api/projects`).
-  - Hỗ trợ tùy chọn **Thiết bị ZeroTTS (`auto`/`cuda`/`cpu`)** và **Batch size GPU (`1/2/4/8/16`)** ngay trên `UploadConfigCard` (`/api/config` + `JobCreateRequest`).
+  - Hỗ trợ tùy chọn **Engine Nhận diện giọng nói Stage 2 (`tinyasr` / `whisperx`)**, **Thiết bị ZeroTTS (`auto`/`cuda`/`cpu`)** và **Batch size GPU (`1/2/4/8/16`)** ngay trên `UploadConfigCard` (`/api/config` + `JobCreateRequest`).
   - Khởi động 1-click: `start_web.bat` (mặc định cổng `8001` trong worktree, đổi được qua biến `PORT`, tự dọn tiến trình cũ và mở trình duyệt) | Dừng hẳn: `Ctrl+C` hoặc `stop_web.bat`.
 
 ---
@@ -65,6 +69,12 @@
 
 # Dừng hẳn Web Studio trên cổng 8001
 .\stop_web
+
+# Chạy Stage 2 CLI bằng TinyASR (mặc định, 0 VRAM) hoặc WhisperX (GPU CUDA)
+.\.venv\Scripts\python.exe main.py transcribe -v the_home_repo_the_effortless_multi_repo_agent_setup --asr-engine tinyasr --force
+
+# Build lại native CLI TinyASR (tối ưu SIMD CPU cục bộ)
+$env:RUSTFLAGS="-C target-cpu=native"; cargo build --release --manifest-path tools\tinyasr_cli\Cargo.toml
 
 # Chạy Stage 4 CLI bằng GPU PyTorch + synthesize_batch
 .\.venv\Scripts\python.exe main.py tts -v test_clip_30s --tts-device cuda --tts-batch-size 8 --force

@@ -141,7 +141,7 @@ export default function App() {
                 Auto-ViDub Web Studio
               </h1>
               <p className="text-xs text-slate-400">
-                1-Click Tự động Lồng tiếng Việt · Demucs GPU · WhisperX · agy.EXE · ZeroTTS
+                1-Click Tự động Lồng tiếng Việt · Demucs GPU · TinyASR / WhisperX · agy.EXE · ZeroTTS
               </p>
             </div>
           </div>

@@ -1,9 +1,9 @@
 # Product Requirements Document (PRD): Auto-ViDub Pipeline (All-in-One + Web Studio)
 
-**Phiên bản:** 3.1 (Production-Verified Spec — GTX 1050 Ti GPU + ZeroTTS 0.3.0 GPU/Batch + Web Studio)  
+**Phiên bản:** 3.2 (Production-Verified Spec — GTX 1050 Ti GPU + TinyASR Rust SIMD + ZeroTTS 0.3.0 GPU/Batch + Web Studio)  
 **Vai trò thiết kế:** Principal Architect  
-**Môi trường phát triển mục tiêu:** Google Antigravity (Agentic IDE) + Windows (Python 3.12+, Node.js 24+, NVIDIA GTX 1050 Ti 4 GB VRAM)  
-**Mục tiêu cốt lõi:** Xây dựng hệ thống tự động hóa hoàn toàn quy trình từ Video gốc $\rightarrow$ Tách nền/Giọng nói (GPU) $\rightarrow$ Tạo SRT chuẩn dấu câu & timestamp (GPU) $\rightarrow$ Dịch thuật ngữ cảnh & căn chỉnh độ dài tự động bằng **Google Gemini / `agy.EXE`** $\rightarrow$ Lồng tiếng Việt tự nhiên 100% offline bằng **ZeroTTS** $\rightarrow$ Khớp nhịp & Hòa âm Auto-Ducking xuất `video_vidub.mp4`, hỗ trợ cả **CLI** lẫn **Web Studio 1-Click Auto** bằng 100% thư viện miễn phí.
+**Môi trường phát triển mục tiêu:** Google Antigravity (Agentic IDE) + Windows (Python 3.12+, Rust/Cargo 1.85+, Node.js 24+, NVIDIA GTX 1050 Ti 4 GB VRAM)  
+**Mục tiêu cốt lõi:** Xây dựng hệ thống tự động hóa hoàn toàn quy trình từ Video gốc $\rightarrow$ Tách nền/Giọng nói (GPU) $\rightarrow$ Tạo SRT chuẩn dấu câu & timestamp (**TinyASR** Rust SIMD CPU mặc định / **WhisperX** GPU) $\rightarrow$ Dịch thuật ngữ cảnh & căn chỉnh độ dài tự động bằng **Google Gemini / `agy.EXE`** $\rightarrow$ Lồng tiếng Việt tự nhiên 100% offline bằng **ZeroTTS** $\rightarrow$ Khớp nhịp & Hòa âm Auto-Ducking xuất `video_vidub.mp4`, hỗ trợ cả **CLI** lẫn **Web Studio 1-Click Auto** bằng 100% thư viện miễn phí.
 
 ---
 
@@ -30,7 +30,7 @@ Mọi code trong dự án tuân thủ 4 nguyên tắc cốt lõi:
 | **Core Runtime** | Ngôn ngữ & Validation | **Python 3.12+**, `pydantic`, `rich`, `typer`, `PyYAML`, `python-dotenv` | Mạnh về AI/Audio, validate JSON chặt chẽ, CLI đẹp, cấu hình `.env` + `config.yaml`. |
 | **Media I/O** | Tách/Ghép Audio-Video | **FFmpeg 9.x** (`ffmpeg-python`) | Xử lý cực nhanh, hỗ trợ `atempo`, `loudnorm`, `sidechaincompress`, `alimiter`. |
 | **Stage 1: Separation** | Tách giọng & Nhạc nền | **`facebookresearch/demucs`** (`htdemucs`, `torch 2.6.0+cu124`) | Tách Vocal và BGM/SFX sắc nét, chạy GPU 4 GB VRAM với `--segment` chống OOM. |
-| **Stage 2: ASR & Align** | Speech-to-Text + Dấu câu | **`m-bain/whisperX`** (`faster-whisper` `medium` `int8`) | Nhanh gấp $4\times$, căn chỉnh timestamp từng mili-giây, tự phục hồi dấu câu. |
+| **Stage 2: ASR & Align** | Speech-to-Text + Dấu câu | **`dkaraush/tinyasr`** (mặc định, Rust SIMD INT4 CPU qua `tools/tinyasr_cli`, 0 MB VRAM) / **`m-bain/whisperX`** (`faster-whisper` `medium` `int8` GPU) | TinyASR nhanh gấp ~4.5× WhisperX GPU (8p53s trong **27.8s**, 0 VRAM, ~32 MB/model); giữ WhisperX khi cần độ chính xác tối đa cho thuật ngữ/tên riêng hiếm. |
 | **Stage 3: Translation** | Dịch ngữ cảnh & Căn nhịp | **Google Gemini (Helium Low)** @ Antigravity / **`agy.EXE`** | Chạy tự động song song 3 luồng không cần API key, kiểm duyệt chặt bằng Pydantic. |
 | **Stage 4: TTS** | Giọng đọc Tiếng Việt | **`zeroweight-ai/ZeroTTS` 0.3.0** (PyTorch GPU `model.safetensors` + `synthesize_batch`, fallback ONNX CPU, 48kHz Offline) | **100% offline cục bộ**, 0 rate-limit, 8 giọng Nam/Nữ tự nhiên, tăng tốc **~16×** bằng GPU batch trên GTX 1050 Ti, đọc tốt từ tiếng Anh xen kẽ. |
 | **Stage 5: Sync Engine** | Khớp nhịp & Co giãn tốc độ | **NumPy in-place mixing** + `soundfile` + `scipy` + song song hóa **`pyrubberband`** / **FFmpeg `atempo`** (`ThreadPoolExecutor`) | Ghép 113 segments (8p53s) chỉ **3.24s** (nhanh gấp ~28× `pydub.overlay`), co giãn thời lượng giữ nguyên cao độ + Gap Borrowing. |
@@ -54,7 +54,7 @@ Mọi code trong dự án tuân thủ 4 nguyên tắc cốt lõi:
        ├──► [no_vocals.wav] (Nhạc nền & SFX gốc) ─────────────────────────┐
        └──► [vocals.wav] (Giọng nói gốc)                                  │
                  │                                                        │
-                 ▼ (Stage 2: WhisperX medium int8 GPU + Forced Alignment) │
+                 ▼ (Stage 2: TinyASR Rust SIMD CPU [mặc định] / WhisperX GPU) │
        [source.json & source.srt] (Chuẩn dấu câu, timestamp ms)           │
                  │                                                        │
                  ▼ (Stage 3: Python Batching <-> 3x agy.EXE / Gemini)     │
@@ -82,11 +82,17 @@ Mọi code trong dự án tuân thủ 4 nguyên tắc cốt lõi:
 * **Chunked Demucs chống tràn RAM cho video dài (`chunk_sec: 600`, `chunk_overlap_sec: 2.0`):** Khi audio dài hơn `600s` (10 phút), tự động cắt và tách lần lượt từng chunk 10 phút kèm overlap 2s (giữ peak RAM ~2 GB thay vì ~20 GB trên video 1.5 tiếng), lưu checkpoint từng chunk tại `_demucs_chunks/`, hỗ trợ `cancel_event` từ Web Studio, rồi ghép streaming bằng `soundfile.SoundFile` với crossfade tuyến tính 2s (0-sample drift).
 * Lưu metadata `stage1_meta.json` và hỗ trợ cờ `--skip-separate` (nếu bỏ qua, Stage 6 tự động hạ âm lượng track gốc xuống $-18\text{ dB}$).
 
-### Stage 2: Tạo SRT chuẩn dấu câu & Timestamp (`src/stage2_transcribe.py`)
-* Đặt `TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1` tương thích PyTorch 2.6 + Pyannote VAD.
-* Chạy `WhisperX` (`medium`, VAD chống hallucination) trên `cuda` với `compute_type="int8"`, tự động giới hạn `batch_size <= 2` cho GPU `<= 4.5 GB` VRAM (tránh WDDM swap sang RAM); tự fallback sang CPU `int8` nếu lỗi CUDA.
-* Giải phóng VRAM (`gc.collect()` + `torch.cuda.empty_cache()`) trước khi chạy `whisperx.align()` lấy timestamp cấp độ từ.
-* **Smart Segmentation:** Ưu tiên ngắt đoạn tại `.`, `?`, `!`, hoặc `,` khi khoảng lặng $> 0.4\text{s}$. Độ dài mỗi block SRT từ $1.5\text{s}$ đến $7.0\text{s}$. Xuất ra `source.json` và `source.srt`.
+### Stage 2: Tạo SRT chuẩn dấu câu & Timestamp (`src/stage2_transcribe.py` & `src/stage2_tinyasr.py`)
+Hỗ trợ 2 engine chọn linh hoạt qua `stage2_transcribe.asr_engine` (`"tinyasr"` mặc định | `"whisperx"` | `"auto"`), cờ CLI `--asr-engine`, và Web Studio:
+* **Engine mặc định — `tinyasr` (`src/stage2_tinyasr.py` + `tools/tinyasr_cli`):**
+  * Gọi binary Rust bản địa `tools/tinyasr_cli/target/release/tinyasr_cli.exe` (0 dependency, thuần CPU SIMD INT4, **0 MB VRAM**, streaming sliding-window ~2–3 MB audio RAM, `beam=4`, `--threads` tuân thủ `max_cpu_percent: 80`, hỗ trợ `cancel_event` và context biasing từ tên video).
+  * Tự động ánh xạ ngôn ngữ (`en`/`ru`/`uk` → `en-ru-uk.tzf.gz`, `vi` → `vi.tzf.gz`, `zh` → `zh.tzf.gz`, `ja` → `ja.tzf.gz`...) + `silero_vad.onnx.gz`, ưu tiên giải nén từ `vendor/tinyasr/models/` hoặc tải on-demand từ HuggingFace/GitHub vào `vendor/tinyasr_models/`.
+  * FFmpeg chuyển `vocals.wav` sang PCM 16 kHz mono float32 tạm, nhận mảng word timestamps kèm dấu câu & viết hoa, sau đó xóa file tạm.
+* **Engine thay thế — `whisperx` (`src/stage2_transcribe.py`):**
+  * Đặt `TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1` tương thích PyTorch 2.6 + Pyannote VAD.
+  * Chạy `WhisperX` (`medium`, VAD chống hallucination) trên `cuda` với `compute_type="int8"`, tự động giới hạn `batch_size <= 2` cho GPU `<= 4.5 GB` VRAM (tránh WDDM swap sang RAM); tự fallback sang CPU `int8` nếu lỗi CUDA.
+  * Giải phóng VRAM (`gc.collect()` + `torch.cuda.empty_cache()`) trước khi chạy `whisperx.align()` lấy timestamp cấp độ từ.
+* **Smart Segmentation (dùng chung cho cả 2 engine):** Ưu tiên ngắt đoạn tại `.`, `?`, `!`, hoặc `,` khi khoảng lặng $> 0.4\text{s}$. Độ dài mỗi block SRT từ $1.5\text{s}$ đến $7.0\text{s}$. Xuất ra `source.json` (có trường `"engine"`) và `source.srt`.
 
 ### Stage 3: Dịch thuật & Kiểm soát Nhịp điệu (`src/stage3_translate.py` & `src/stage3_auto_agy.py`)
 Tách thành **2 Pass** phối hợp giữa Python (chia batch + validate bằng Pydantic) và **Google Gemini (Helium Low) / `agy.EXE`**:
@@ -213,12 +219,15 @@ long_tieng/
 │   ├── __init__.py
 │   ├── config.py               # Pydantic config loader & Windows-safe helpers
 │   ├── stage1_separate.py      # FFmpeg + Chunked Demucs GPU (chống tràn VRAM 4GB & RAM 16GB)
-│   ├── stage2_transcribe.py    # WhisperX GPU int8 + Forced Alignment + Smart Segmentation
+│   ├── stage2_tinyasr.py       # TinyASR backend: auto-gunzip/download model + native Rust CLI runner
+│   ├── stage2_transcribe.py    # Dual-engine ASR (TinyASR mặc định / WhisperX GPU) + Smart Segmentation
 │   ├── stage3_translate.py     # Prepare, Pydantic Validate, Merge, Apply Overflow
 │   ├── stage3_auto_agy.py      # Tự động chạy Pass 1 & Pass 2 bằng agy.EXE (3 luồng)
 │   ├── stage4_tts.py           # ZeroTTS offline 48kHz + pydub silence trimming + hash cache
 │   ├── stage5_sync.py          # Gap Borrowing + Parallel Time-Stretching + NumPy In-Place Mixing
 │   └── stage6_mux.py           # Loudnorm + Auto-Ducking + Mux (-c:v copy + soft-sub)
+├── tools/
+│   └── tinyasr_cli/            # Native Rust CLI wrapper cho dkaraush/tinyasr (target/ gitignored)
 ├── web/
 │   ├── __init__.py
 │   ├── job_manager.py          # Single-active-job queue, SSE broadcaster, log capture
@@ -241,3 +250,4 @@ long_tieng/
 | **Phase 5** | Stage 6 (Loudnorm + Auto-Ducking + Mux `-c:v copy` + soft-sub) & Full End-to-End Test | **Done** | Xuất `video_vidub.mp4` (`88.47 MB`, `533.30s`, H.264 + AAC `vie` + soft-sub) trong 51s |
 | **Phase 6** | **Auto-ViDub Web Studio** (FastAPI + React/Vite/Tailwind SPA + `agy.EXE` auto + `start_web.bat`) | **Done** | Build `frontend/dist/` (0 lỗi TS); kiểm thử live PASS |
 | **Phase 7** | **ZeroTTS 0.3.0 GPU + `synthesize_batch`, Stage 5 NumPy Sync & Stage 1 Chunked Demucs** (`vendor/ZeroTTS`, OOM fallback, NumPy mixing, chunk 600s + crossfade 2s) | **Done** | GTX 1050 Ti: Stage 4 GPU ~3s vs CPU ~49s (~16×); Stage 5 (113 câu): **~91s → 3.24s** (~28×); Stage 1 Chunked Demucs PASS 0-sample drift |
+| **Phase 8** | **Stage 2 TinyASR Rust SIMD INT4 (Mặc định, Song song WhisperX)** (`tools/tinyasr_cli`, `src/stage2_tinyasr.py`, dual-engine CLI & Web Studio) | **Done** | Full 8p53s: TinyASR **27.81s** decode (**29.55s** tổng, `RTF = 0.052`, **0 MB VRAM**, 116 segments) vs WhisperX **~2p14s** (~4.5×); WhisperX fallback PASS |

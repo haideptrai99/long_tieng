@@ -50,6 +50,9 @@ class Stage1Config(BaseModel):
 
 
 class Stage2Config(BaseModel):
+    asr_engine: str = "tinyasr"  # tinyasr | whisperx
+    tinyasr_beam: int = Field(default=4, ge=0, le=8)
+    tinyasr_models_dir: Path = Field(default=Path("vendor/tinyasr_models"))
     model_size: str = "medium"
     language: str = "en"
     batch_size: int = 8
@@ -162,6 +165,8 @@ def load_config(config_path: Path | None = None) -> AppConfig:
             cfg.hardware.max_cpu_percent = max(10, min(100, int(max_cpu)))
         except ValueError:
             pass
+    if asr_engine := os.getenv("ASR_ENGINE"):
+        cfg.stage2_transcribe.asr_engine = asr_engine.strip().lower()
     if model := os.getenv("WHISPER_MODEL"):
         cfg.stage2_transcribe.model_size = model
     if model_id := os.getenv("ZEROTTS_MODEL"):

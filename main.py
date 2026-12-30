@@ -20,6 +20,7 @@ from src.config import (
     slugify_video_name,
 )
 from src.stage1_separate import run_stage1
+from src.stage2_tinyasr import check_tinyasr_cli
 from src.stage2_transcribe import run_stage2
 from src.stage3_auto_agy import translate_all_batches_with_agy
 from src.stage3_translate import (
@@ -88,6 +89,14 @@ def check_env(
         rb_detail if rb_ok else "Sẽ dùng FFmpeg atempo khi co giãn tốc độ",
     )
 
+    # TinyASR native CLI
+    ta_ok, ta_detail = check_tinyasr_cli()
+    table.add_row(
+        "TinyASR CLI",
+        "[green]OK[/green]" if ta_ok else "[yellow]NOT BUILT[/yellow]",
+        ta_detail,
+    )
+
     # Config & .env & Prompts
     env_path = PROJECT_ROOT / ".env"
     cfg_path = config or (PROJECT_ROOT / "config.yaml")
@@ -137,7 +146,8 @@ def check_env(
     console.print(
         Panel.fit(
             f"Workspace root: [bold]{(PROJECT_ROOT / cfg.project.workspace_dir)}[/bold]\n"
-            f"WhisperX model: [bold]{cfg.stage2_transcribe.model_size}[/bold] | "
+            f"Stage 2 ASR: [bold]{cfg.stage2_transcribe.asr_engine}[/bold] "
+            f"(WhisperX: {cfg.stage2_transcribe.model_size}) | "
             f"ZeroTTS voice: [bold]{cfg.stage4_tts.voice}[/bold]",
             title="Active Configuration",
         )
@@ -165,9 +175,12 @@ def cmd_transcribe(
     video: Optional[str] = typer.Option(
         None, "--video", "-v", help="Đường dẫn file video hoặc tên slug trong workspace/."
     ),
+    asr_engine: Optional[str] = typer.Option(
+        None, "--asr-engine", help="Engine ASR cho Stage 2: tinyasr | whisperx."
+    ),
     force: bool = typer.Option(False, "--force", help="Chạy lại kể cả khi đã có checkpoint."),
 ) -> None:
-    """[Stage 2] Nhận diện giọng nói & căn chỉnh timestamp bằng WhisperX."""
+    """[Stage 2] Nhận diện giọng nói & căn chỉnh timestamp (TinyASR mặc định hoặc WhisperX)."""
     cfg = load_config()
     if video is None:
         video_path = _resolve_video_path(None)
@@ -180,7 +193,7 @@ def cmd_transcribe(
             slug = video
     ws = get_video_workspace(cfg, slug)
     try:
-        run_stage2(ws / "vocals.wav", ws, cfg, force=force)
+        run_stage2(ws / "vocals.wav", ws, cfg, asr_engine=asr_engine, force=force)
     except NotImplementedError as exc:
         _handle_not_implemented(exc)
 

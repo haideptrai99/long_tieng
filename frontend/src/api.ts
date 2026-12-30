@@ -7,6 +7,7 @@ export interface VoiceOption {
 export interface AppConfigResponse {
   voices: VoiceOption[];
   defaults: {
+    asr_engine: string;
     voice: string;
     tts_device: string;
     tts_batch_size: number;
@@ -21,6 +22,8 @@ export interface AppConfigResponse {
     gpu: string;
     ffmpeg: boolean;
     agy: boolean;
+    asr_engine: string;
+    tinyasr_ready: boolean;
     whisper_model: string;
     tts_engine: string;
   };
@@ -72,6 +75,7 @@ export interface JobRecord {
   slug: string;
   video_name: string;
   video_path: string;
+  asr_engine?: string;
   voice: string;
   tts_device?: string;
   tts_batch_size?: number;
@@ -92,6 +96,7 @@ export interface JobRecord {
 
 export interface CreateJobPayload {
   video_path: string;
+  asr_engine?: string;
   voice: string;
   tts_device?: string;
   tts_batch_size?: number;

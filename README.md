@@ -2,13 +2,14 @@
 
 Hệ thống tự động hóa hoàn toàn quy trình **lồng tiếng Việt cho video** (100% thư viện mã nguồn mở miễn phí, **Zero Paid API**):
 
-**Video gốc** $\rightarrow$ **Tách giọng & Nhạc nền** (`Demucs` GPU) $\rightarrow$ **Speech-to-Text & Timestamp mili-giây** (`WhisperX` GPU) $\rightarrow$ **Dịch ngữ cảnh & Căn âm tiết tự động** (`agy.EXE` / Google Gemini) $\rightarrow$ **Giọng đọc Tiếng Việt 100% Offline** (`ZeroTTS` 48kHz) $\rightarrow$ **Khớp nhịp Gap Borrowing** $\rightarrow$ **Hòa âm Auto-Ducking & Xuất MP4** (`FFmpeg -c:v copy` + soft-sub `vi.srt`).
+**Video gốc** $\rightarrow$ **Tách giọng & Nhạc nền** (`Demucs` GPU) $\rightarrow$ **Speech-to-Text & Timestamp mili-giây** (`TinyASR` Rust SIMD CPU mặc định / `WhisperX` GPU) $\rightarrow$ **Dịch ngữ cảnh & Căn âm tiết tự động** (`agy.EXE` / Google Gemini) $\rightarrow$ **Giọng đọc Tiếng Việt 100% Offline** (`ZeroTTS` 48kHz) $\rightarrow$ **Khớp nhịp Gap Borrowing** $\rightarrow$ **Hòa âm Auto-Ducking & Xuất MP4** (`FFmpeg -c:v copy` + soft-sub `vi.srt`).
 
 ---
 
 ## Tính năng nổi bật
 
 - **Web Studio 1-Click Auto:** Giao diện web cục bộ (FastAPI + React/Vite/Tailwind) cho phép kéo-thả video, chọn giọng đọc, xem tiến trình 6 Stage + Live Log (SSE), xem trước & tải `video_vidub.mp4` + `vi.srt` ngay trên trình duyệt.
+- **Stage 2 ASR Dual-Engine (`TinyASR` mặc định + `WhisperX`):** Tích hợp **`dkaraush/tinyasr`** (Rust SIMD INT4, ~32 MB/model, **0 MB VRAM**, streaming sliding-window) qua CLI bản địa `tools/tinyasr_cli` — nhận diện video 8p53s chỉ trong **27.8s** (`RTF = 0.052`, nhanh gấp **~4.5×** WhisperX GPU), tự động giải nén/tải model on-demand vào `vendor/tinyasr_models/`. Vẫn giữ **`whisperx`** (`medium` GPU `int8`) để chuyển đổi linh hoạt trên `config.yaml`, CLI (`--asr-engine`) và Web Studio khi cần độ chính xác tối đa cho tên riêng / thuật ngữ hiếm.
 - **Tối ưu GPU 4 GB VRAM & RAM 16 GB (GTX 1050 Ti):** Chống tràn VRAM cho Demucs (`--segment 5` với fallback `5 → 4 → 3 → CPU`), **Chunked Demucs tự động** (`600s/chunk`, crossfade `2s`, checkpoint từng chunk) giúp xử lý mượt video dài 1–2 tiếng mà không tràn RAM, và WhisperX (`cuda int8`, `batch_size <= 2`, chống Windows WDDM thrashing), kèm hàng đợi chạy 1 video/lần.
 - **Dịch thuật tự động không cần API trả phí:** Tự động gọi `agy.EXE` chạy song song 3 luồng cho Pass 1 (dịch batch) & Pass 2 (rút gọn câu tràn giờ), kiểm duyệt chặt bằng Pydantic.
 - **ZeroTTS 0.3.0 Offline 48kHz — GPU PyTorch + Batching (`zeroweight-ai/ZeroTTS`):** Chạy 100% trên máy không lo rate-limit, hỗ trợ **GPU PyTorch (`device="auto"/"cuda"`) + `synthesize_batch` ("Many texts at once", mặc định `batch_size=8`, nhanh gấp ~16× CPU trên GTX 1050 Ti)**, tự động fallback OOM (`8 → 4 → 2 → 1 → CPU ONNX`), tích hợp sẵn **8 giọng Việt**:
@@ -26,6 +27,7 @@ Hệ thống tự động hóa hoàn toàn quy trình **lồng tiếng Việt ch
 - **Python:** `3.12+`
 - **FFmpeg & FFprobe:** Đã thêm vào `PATH`
 - **Antigravity CLI:** `agy.EXE` trên `PATH` (cho chế độ dịch tự động Stage 3)
+- **Rust / Cargo:** `1.85+` (edition 2024, chỉ cần 1 lần để biên dịch `tools/tinyasr_cli` cho Stage 2 `tinyasr`)
 - **Node.js:** `20+` (chỉ cần nếu muốn chỉnh sửa & build lại `frontend/`)
 - **GPU (tùy chọn):** NVIDIA CUDA (đã tối ưu cho GTX 1050 Ti 4 GB VRAM với `torch==2.6.0+cu124`; tự động fallback sang CPU nếu không có GPU)
 
@@ -40,22 +42,26 @@ python -m venv .venv
 # 2. Cài PyTorch CUDA 12.4 (hỗ trợ GTX 1050 Ti sm_61 & các GPU NVIDIA mới hơn)
 .\.venv\Scripts\python.exe -m pip install torch==2.6.0 torchaudio==2.6.0 torchvision==0.21.0 --index-url https://download.pytorch.org/whl/cu124
 
-# 3. Clone ZeroTTS bản mới nhất (hỗ trợ PyTorch GPU + synthesize_batch) vào vendor/ZeroTTS
+# 3. Clone ZeroTTS (GPU + synthesize_batch) và TinyASR (Stage 2 Rust SIMD) vào vendor/
 git clone --depth 1 https://github.com/zeroweight-ai/ZeroTTS.git vendor\ZeroTTS
+git clone --depth 1 https://github.com/dkaraush/tinyasr.git vendor\tinyasr
 
-# 4. Cài các thư viện pipeline & web backend + editable zerotts[torch]
+# 4. Build native CLI cho Stage 2 TinyASR (tối ưu SIMD CPU cục bộ)
+$env:RUSTFLAGS="-C target-cpu=native"; cargo build --release --manifest-path tools\tinyasr_cli\Cargo.toml
+
+# 5. Cài các thư viện pipeline & web backend + editable zerotts[torch]
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 .\.venv\Scripts\python.exe -m pip install -e "vendor\ZeroTTS[torch]"
 # (Đảm bảo giữ đúng torch==2.6.0+cu124 nếu whisperx ghi đè bản CPU)
 .\.venv\Scripts\python.exe -m pip install torch==2.6.0+cu124 torchaudio==2.6.0+cu124 torchvision==0.21.0+cu124 sympy==1.13.1 --index-url https://download.pytorch.org/whl/cu124 --force-reinstall --no-deps
 
-# 5. Tạo file cấu hình môi trường
+# 6. Tạo file cấu hình môi trường
 Copy-Item .env.example .env
 
-# 6. (Nếu chỉnh sửa giao diện) Build Frontend React -> frontend/dist/
+# 7. (Nếu chỉnh sửa giao diện) Build Frontend React -> frontend/dist/
 cd frontend; npm install; npm run build; cd ..
 
-# 7. Kiểm tra môi trường
+# 8. Kiểm tra môi trường
 .\.venv\Scripts\python.exe main.py check-env
 ```
 
@@ -76,8 +82,8 @@ Trình duyệt sẽ tự mở tại **`http://127.0.0.1:8001`** (cổng mặc đ
 # Stage 1: Tách giọng & nhạc nền (thêm --skip-separate nếu muốn bỏ qua Demucs)
 .\.venv\Scripts\python.exe main.py separate --video "video_demo/your_video.mp4"
 
-# Stage 2: Nhận diện & căn timestamp -> source.json, source.srt
-.\.venv\Scripts\python.exe main.py transcribe --video "video_demo/your_video.mp4"
+# Stage 2: Nhận diện & căn timestamp -> source.json, source.srt (mặc định --asr-engine tinyasr, hoặc whisperx)
+.\.venv\Scripts\python.exe main.py transcribe --video "video_demo/your_video.mp4" --asr-engine tinyasr
 
 # Stage 3: Chia batch -> Tự động dịch bằng agy.EXE -> Validate -> Gộp vi.srt
 .\.venv\Scripts\python.exe main.py prepare-translate --video <slug> --batch-size 25
@@ -98,7 +104,7 @@ Trình duyệt sẽ tự mở tại **`http://127.0.0.1:8001`** (cổng mặc đ
 ---
 
 ## Tài liệu Chi tiết
-- Đặc tả kỹ thuật v3.1: [PRD_Auto_ViDub_Pipeline.md](PRD_Auto_ViDub_Pipeline.md)
-- Đặc tả Web Studio v1.1: [PRD_Auto_ViDub_Web_Studio.md](PRD_Auto_ViDub_Web_Studio.md)
+- Đặc tả kỹ thuật v3.2: [PRD_Auto_ViDub_Pipeline.md](PRD_Auto_ViDub_Pipeline.md)
+- Đặc tả Web Studio v1.2: [PRD_Auto_ViDub_Web_Studio.md](PRD_Auto_ViDub_Web_Studio.md)
 - Trạng thái & kết quả kiểm thử thực tế: [PROJECT_STATE.md](PROJECT_STATE.md)
 - Checklist triển khai: [todo.md](todo.md)

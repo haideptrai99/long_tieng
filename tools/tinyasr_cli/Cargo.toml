@@ -1,0 +1,14 @@
+[package]
+name = "tinyasr_cli"
+version = "0.1.0"
+edition = "2024"
+description = "Lightweight native CLI wrapper around dkaraush/tinyasr for Auto-ViDub Stage 2"
+
+[dependencies]
+tinyasr = { path = "../../vendor/tinyasr" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"

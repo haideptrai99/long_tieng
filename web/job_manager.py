@@ -46,7 +46,7 @@ ANSI_RE = re.compile(r"\x1B\[[0-?]*[ -/]*[@-~]")
 
 STAGE_LABELS: list[tuple[int, str]] = [
     (1, "Tách giọng & nhạc nền (Demucs GPU)"),
-    (2, "Nhận diện & căn timestamp (WhisperX GPU)"),
+    (2, "Nhận diện & căn timestamp (TinyASR / WhisperX)"),
     (3, "Dịch ngữ cảnh tự động (agy.EXE)"),
     (4, "Tổng hợp giọng tiếng Việt (ZeroTTS)"),
     (5, "Khớp nhịp & xử lý tràn giờ (Sync Engine)"),
@@ -56,6 +56,7 @@ STAGE_LABELS: list[tuple[int, str]] = [
 
 class JobCreateRequest(BaseModel):
     video_path: str = Field(..., min_length=1)
+    asr_engine: str = "tinyasr"
     voice: str = "quangminh"
     tts_device: str = "auto"
     tts_batch_size: int = Field(default=8, ge=1, le=64)
@@ -111,6 +112,7 @@ class JobRecord:
             "slug": self.slug,
             "video_name": self.video_name,
             "video_path": str(self.video_path),
+            "asr_engine": self.request.asr_engine,
             "voice": self.request.voice,
             "tts_device": self.request.tts_device,
             "tts_batch_size": self.request.tts_batch_size,
@@ -355,9 +357,17 @@ class JobManager:
                     self._set_stage(job, 2, "skipped", detail="Dùng checkpoint sẵn có")
                 else:
                     t0 = time.perf_counter()
-                    self._set_stage(job, 2, "running")
-                    run_stage2(ws / "vocals.wav", ws, cfg, force=_force_for(2))
-                    self._set_stage(job, 2, "done", duration_sec=time.perf_counter() - t0)
+                    asr_label = "TinyASR CPU" if req.asr_engine.lower() == "tinyasr" else "WhisperX"
+                    self._set_stage(job, 2, "running", detail=asr_label)
+                    run_stage2(
+                        ws / "vocals.wav",
+                        ws,
+                        cfg,
+                        asr_engine=req.asr_engine,
+                        force=_force_for(2),
+                        cancel_event=job.cancel_event,
+                    )
+                    self._set_stage(job, 2, "done", duration_sec=time.perf_counter() - t0, detail=asr_label)
 
                 # --- STAGE 3 (Auto agy.EXE) ---
                 self._check_cancel(job)

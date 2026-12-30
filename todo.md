@@ -54,3 +54,12 @@
 - [x] Triển khai **Chunked Demucs** cho Stage 1 (`src/stage1_separate.py`, `chunk_sec: 600`, `chunk_overlap_sec: 2.0`, checkpoint từng chunk, streaming crossfade merge, hỗ trợ `cancel_event`) chống tràn RAM cho video dài (> 10 phút); kiểm thử PASS 0-sample drift (`1,323,008` frames)
 - [x] Fix bug khớp giọng & phụ đề: thêm `min_target_syllables` (80%–100%) ở Stage 3 + **Gentle Slowdown (`0.85×`)**, cân bằng điểm đặt (`actual_start`) & tự động đồng bộ `vi.srt` ở Stage 5; kiểm thử full demo `The Home Repo` (113 câu): **112/113 (99.1%)** khớp chuẩn `[0.85–1.15]`, `0/113` câu hụt `< 0.80`, dead air **1.37s → 0.11s**
 - [x] Đồng bộ toàn bộ 5 file tài liệu (`PROJECT_STATE.md`, `PRD_Auto_ViDub_Pipeline.md`, `PRD_Auto_ViDub_Web_Studio.md`, `todo.md`, `README.md`)
+
+## Phase 8 — Stage 2 TinyASR Rust SIMD INT4 (`feat/tinyasr-new`)
+- [x] Clone `dkaraush/tinyasr` vào `vendor/tinyasr` (gitignored) và thêm `tools/tinyasr_cli/target/` vào `.gitignore`
+- [x] Tạo crate Rust không phụ thuộc ngoài `tools/tinyasr_cli` (`Cargo.toml` + `src/main.rs`) dùng `tinyasr::Transcription` streaming 1s/chunk PCM 16kHz f32 + `--threads`/`--beam`/`--context`, build release với `RUSTFLAGS="-C target-cpu=native"`
+- [x] Bổ sung `asr_engine` (`"tinyasr"` mặc định | `"whisperx"`), `tinyasr_beam`, `tinyasr_models_dir` và override `ASR_ENGINE` vào `src/config.py`, `config.yaml`, `.env.example`
+- [x] Triển khai `src/stage2_tinyasr.py` (ánh xạ ngôn ngữ, tự động giải nén từ `vendor/tinyasr/models/` hoặc tải on-demand từ HuggingFace/GitHub vào `vendor/tinyasr_models/`, FFmpeg PCM 16kHz f32, subprocess hỗ trợ `cancel_event` và giới hạn CPU)
+- [x] Tích hợp dual-engine (`tinyasr` / `whisperx` / `auto`) vào `src/stage2_transcribe.py`, CLI (`main.py transcribe --asr-engine`, `check-env`) và Web Studio (`web/app.py`, `web/job_manager.py`, `frontend/`) + rebuild `frontend/dist/` (0 lỗi TS)
+- [x] Benchmark & kiểm chứng thực tế trên `The Home Repo` (8p53s): TinyASR **27.81s** decode (**29.55s** tổng, `RTF = 0.052`, **0 MB VRAM**, 116 segments) nhanh gấp **~4.5×** WhisperX (`~2p14s`); kiểm chứng WhisperX fallback PASS trên `test_clip_30s`
+- [x] Đồng bộ toàn bộ tài liệu (`.env.example`, `README.md`, `PROJECT_STATE.md`, `PRD_Auto_ViDub_Pipeline.md` v3.2, `PRD_Auto_ViDub_Web_Studio.md` v1.2, `todo.md`)

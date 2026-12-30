@@ -1,7 +1,7 @@
 # Product Requirements Document (PRD): Auto-ViDub Web Studio
 
-**Phiên bản:** 1.1 (Production-Verified Web Spec + ZeroTTS GPU/Batch Controls)  
-**Liên kết tài liệu gốc:** [PRD_Auto_ViDub_Pipeline.md](PRD_Auto_ViDub_Pipeline.md) (v3.1)  
+**Phiên bản:** 1.2 (Production-Verified Web Spec + TinyASR / WhisperX Selector + ZeroTTS GPU/Batch Controls)  
+**Liên kết tài liệu gốc:** [PRD_Auto_ViDub_Pipeline.md](PRD_Auto_ViDub_Pipeline.md) (v3.2)  
 **Môi trường vận hành:** Windows 10/11 (Localhost `http://127.0.0.1:8001` trên worktree `feat/zerotts-gpu` / `8000` trên `main`) · Python 3.12+ · Node.js 20+ · NVIDIA GTX 1050 Ti (4 GB VRAM)  
 **Mục tiêu cốt lõi:** Cung cấp giao diện Web cục bộ hiện đại cho phép người dùng **kéo-thả hoặc chọn file video, tùy chỉnh giọng đọc & ngữ cảnh, rồi bấm 1 nút duy nhất** để chạy tự động toàn bộ 6 stage của Auto-ViDub Pipeline cho đến khi xuất ra `video_vidub.mp4` + `vi.srt` — hoàn toàn **0 API trả phí** nhờ `agy.EXE` và **ZeroTTS Offline**.
 
@@ -56,6 +56,9 @@ flowchart LR
 ### 3.2. Module 1: Chọn Video & Cấu hình (`UploadConfigCard`)
 * **Kéo-thả / Upload Video:** Hỗ trợ `.mp4`, `.mkv`, `.mov`, `.webm`, `.avi` kèm thanh tiến trình upload `%` (`XMLHttpRequest.upload.onprogress`), lưu streaming theo từng chunk 1 MB vào `workspace/_uploads/` để không ngốn RAM với file video lớn.
 * **Chọn nhanh video có sẵn:** Dropdown liệt kê tự động các file trong `video_demo/`, `workspace/_uploads/`, và `workspace/_test_clip_30s.mp4` kèm dung lượng (MB).
+* **Chọn Engine Nhận diện giọng nói (Stage 2 ASR — `asr_engine`):**
+  * `TinyASR (Mặc định · Siêu nhanh CPU SIMD, 0 VRAM)` — tự động kiểm tra trạng thái `environment.tinyasr_ready`.
+  * `WhisperX <model_size> (GPU CUDA · Chính xác cao cho thuật ngữ chuyên ngành)`.
 * **Chọn giọng đọc ZeroTTS (8 giọng cục bộ 48kHz):**
   * Nam: `quangminh`, `huuduc`, `giahuy`, `tiendat`.
   * Nữ: `maichi`, `baotrang`, `hamy`, `kimoanh`.
@@ -162,6 +165,7 @@ long_tieng/
 - [x] Stage 5 tối ưu bằng NumPy in-place mixing + `ThreadPoolExecutor` rút ngắn thời gian bước Sync trên Web Studio từ **~91s xuống 3.24s** (113 segments, 0 overflow).
 - [x] Stage 1 hỗ trợ **Chunked Demucs** (`chunk_sec: 600`, `overlap: 2.0s`) + `cancel_event` từ Web Studio: xử lý an toàn video dài ~1.5 tiếng trên máy 16 GB RAM, có log tiến độ & checkpoint từng chunk.
 - [x] Khớp giọng & phụ đề (`min_target_syllables` 80%–100% + Stage 5 Gentle Slowdown `0.85×` + tự động đồng bộ `vi.srt`): trên demo `The Home Repo` đạt **112/113 (99.1%)** khớp chuẩn `[0.85–1.15]`, `0/113` câu hụt `< 0.80`, dead air cuối câu giảm từ `1.37s → 0.11s`.
+- [x] `GET /api/config` trả về `defaults.asr_engine = "tinyasr"`, `environment.tinyasr_ready = true`; `JobCreateRequest` và `UploadConfigCard` truyền chuẩn `asr_engine` (`tinyasr` | `whisperx`) + `cancel_event` xuống Stage 2.
 
 ---
 

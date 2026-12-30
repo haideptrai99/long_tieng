@@ -33,3 +33,6 @@ frontend/node_modules/
 
 # Cloned third-party repos
 vendor/
+
+# Rust CLI build artifacts
+tools/tinyasr_cli/target/

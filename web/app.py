@@ -16,6 +16,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from src.config import PROJECT_ROOT, check_binary, load_config, slugify_video_name
+from src.stage2_tinyasr import check_tinyasr_cli
 from web.job_manager import JobCreateRequest, job_manager
 
 VIDEO_EXTS = {".mp4", ".mkv", ".mov", ".webm", ".avi"}
@@ -66,9 +67,11 @@ def api_get_config() -> dict[str, Any]:
     cfg = load_config()
     ffmpeg_ok, _ = check_binary("ffmpeg")
     agy_found = bool(shutil.which(cfg.stage3_translate.agy_bin) or shutil.which("agy"))
+    tinyasr_ok, _ = check_tinyasr_cli()
     return {
         "voices": ZEROTTS_VOICES,
         "defaults": {
+            "asr_engine": cfg.stage2_transcribe.asr_engine,
             "voice": cfg.stage4_tts.voice,
             "tts_device": cfg.stage4_tts.device,
             "tts_batch_size": cfg.stage4_tts.batch_size,
@@ -83,6 +86,8 @@ def api_get_config() -> dict[str, Any]:
             "gpu": _detect_gpu_label(),
             "ffmpeg": ffmpeg_ok,
             "agy": agy_found,
+            "asr_engine": cfg.stage2_transcribe.asr_engine,
+            "tinyasr_ready": tinyasr_ok,
             "whisper_model": cfg.stage2_transcribe.model_size,
             "tts_engine": cfg.stage4_tts.model_id,
         },
