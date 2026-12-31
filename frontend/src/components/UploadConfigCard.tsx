@@ -40,6 +40,9 @@ export function UploadConfigCard({
   const [dragOver, setDragOver] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const [separateEngine, setSeparateEngine] = useState(
+    config.defaults.separate_engine || "demucs_py"
+  );
   const [asrEngine, setAsrEngine] = useState(config.defaults.asr_engine || "tinyasr");
   const [voice, setVoice] = useState(config.defaults.voice);
   const [ttsDevice, setTtsDevice] = useState(config.defaults.tts_device || "auto");
@@ -84,6 +87,7 @@ export function UploadConfigCard({
     try {
       await onStartJob({
         video_path: selectedPath,
+        separate_engine: separateEngine,
         asr_engine: asrEngine,
         voice,
         tts_device: ttsDevice,
@@ -194,6 +198,26 @@ export function UploadConfigCard({
 
       {/* Voice & Stage options */}
       <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <div className="sm:col-span-2">
+          <label className="mb-1 block text-xs font-medium text-slate-400">
+            Engine Tách giọng & Nhạc nền (Stage 1)
+          </label>
+          <select
+            value={separateEngine}
+            disabled={skipSeparate}
+            onChange={(e) => setSeparateEngine(e.target.value)}
+            className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 focus:border-indigo-500 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <option value="demucs_py">
+              Demucs PyTorch (Mặc định · GPU CUDA nhanh gấp ~3.6× trên GTX 1050 Ti)
+            </option>
+            <option value="demucs_rs">
+              Demucs-RS (Rust · Burn Vulkan GPU, 0 phụ thuộc PyTorch, tự fallback)
+              {!config.environment.demucs_rs_ready ? " [Tự tải lần đầu]" : ""}
+            </option>
+          </select>
+        </div>
+
         <div className="sm:col-span-2">
           <label className="mb-1 block text-xs font-medium text-slate-400">
             Engine Nhận diện giọng nói (Stage 2 ASR)

@@ -17,6 +17,7 @@ import soundfile as sf
 from rich.console import Console
 
 from src.config import AppConfig, compute_max_cpu_threads
+from src.stage1_demucs_rs import run_demucs_rs_single_file
 
 console = Console()
 
@@ -271,11 +272,12 @@ def run_stage1(
     workspace_dir: Path,
     cfg: AppConfig,
     *,
+    engine: str | None = None,
     skip_separate: bool = False,
     force: bool = False,
     cancel_event: threading.Event | None = None,
 ) -> dict[str, Path]:
-    """Extract stereo 44.1kHz WAV and separate vocals/no_vocals using Demucs (auto-chunked for long videos)."""
+    """Extract stereo 44.1kHz WAV and separate vocals/no_vocals using Demucs-RS or PyTorch Demucs."""
     if not video_path.exists():
         raise FileNotFoundError(f"Không tìm thấy file video đầu vào: {video_path}")
 
@@ -307,9 +309,19 @@ def run_stage1(
     extract_raw_audio(video_path, raw_audio_path, cfg, force=force)
 
     s1 = cfg.stage1_separate
+    requested_engine = (engine or s1.engine or "demucs_rs").strip().lower()
+    if requested_engine not in {"demucs_rs", "demucs_py", "auto"}:
+        console.print(
+            f"[yellow]Stage 1 engine không hợp lệ '{requested_engine}', dùng mặc định 'demucs_rs'.[/yellow]"
+        )
+        requested_engine = "demucs_rs"
+    use_demucs_rs = requested_engine in {"demucs_rs", "auto"} and cfg.hardware.device.strip().lower() != "cpu"
+
     meta: dict[str, Any] = {
         "video_path": str(video_path.resolve()),
         "skip_separate": skip_separate,
+        "engine_requested": requested_engine,
+        "engine_used": "none",
         "model": s1.model,
         "device_used": "none",
         "segment_sec": None,
@@ -333,21 +345,69 @@ def run_stage1(
         total_frames = int(audio_info.frames)
         total_sec = float(total_frames) / float(sr)
 
-        attempts = _build_demucs_attempts(cfg)
+        attempts: list[tuple[str, int | None]] | None = None
         sub_env = os.environ.copy()
         sub_env.setdefault("PYTORCH_CUDA_ALLOC_CONF", "max_split_size_mb:128")
 
+        def _get_py_attempts() -> list[tuple[str, int | None]]:
+            nonlocal attempts
+            if attempts is None:
+                attempts = _build_demucs_attempts(cfg)
+            return attempts
+
+        def _separate_one(
+            in_wav: Path,
+            out_voc: Path,
+            out_bg: Path,
+            tmp_dir: Path,
+            *,
+            active_attempts: list[tuple[str, int | None]] | None = None,
+            label: str = "",
+        ) -> tuple[str, str, int | None]:
+            nonlocal use_demucs_rs
+            if use_demucs_rs:
+                try:
+                    rs_dev = run_demucs_rs_single_file(
+                        in_wav,
+                        out_voc,
+                        out_bg,
+                        tmp_dir,
+                        cfg,
+                        cancel_event=cancel_event,
+                        label=label,
+                    )
+                    return "demucs_rs", rs_dev, None
+                except InterruptedError:
+                    raise
+                except Exception as exc:
+                    console.print(
+                        f"[yellow]Demucs-RS gặp lỗi ({exc}). "
+                        f"Tự động fallback sang Demucs PyTorch (CUDA/CPU)...[/yellow]"
+                    )
+                    use_demucs_rs = False
+
+            py_attempts = active_attempts if active_attempts is not None else _get_py_attempts()
+            dev, seg = _run_demucs_single_file(
+                in_wav,
+                out_voc,
+                out_bg,
+                tmp_dir,
+                cfg,
+                py_attempts,
+                sub_env=sub_env,
+                label=label,
+            )
+            return "demucs_py", dev, seg
+
         if total_sec <= float(s1.chunk_sec):
             demucs_tmp_dir = workspace_dir / "_demucs_tmp"
-            used_device, used_segment = _run_demucs_single_file(
+            used_engine, used_device, used_segment = _separate_one(
                 raw_audio_path,
                 vocals_path,
                 no_vocals_path,
                 demucs_tmp_dir,
-                cfg,
-                attempts,
-                sub_env=sub_env,
             )
+            meta["engine_used"] = used_engine
             meta["device_used"] = used_device
             meta["segment_sec"] = used_segment
         else:
@@ -368,7 +428,8 @@ def run_stage1(
 
             vocal_chunks: list[Path] = []
             bg_chunks: list[Path] = []
-            active_attempts = list(attempts)
+            active_attempts: list[tuple[str, int | None]] | None = None
+            used_engine = "demucs_rs" if use_demucs_rs else "demucs_py"
             used_device = "cpu"
             used_segment: int | None = None
 
@@ -396,27 +457,28 @@ def run_stage1(
                     del chunk_audio
 
                     try:
-                        used_device, used_segment = _run_demucs_single_file(
+                        used_engine, used_device, used_segment = _separate_one(
                             c_in,
                             c_voc,
                             c_bg,
                             c_tmp,
-                            cfg,
-                            active_attempts,
-                            sub_env=sub_env,
+                            active_attempts=active_attempts,
                             label=span_label,
                         )
                     finally:
                         c_in.unlink(missing_ok=True)
 
-                    # Reuse the winning (device, segment) first for subsequent chunks
-                    winner = (used_device, used_segment)
-                    if winner in active_attempts and active_attempts[0] != winner:
-                        active_attempts = [winner] + [a for a in active_attempts if a != winner]
+                    # Reuse the winning PyTorch (device, segment) first for subsequent chunks
+                    if used_engine == "demucs_py":
+                        if active_attempts is None:
+                            active_attempts = list(_get_py_attempts())
+                        winner = (used_device, used_segment)
+                        if winner in active_attempts and active_attempts[0] != winner:
+                            active_attempts = [winner] + [a for a in active_attempts if a != winner]
 
                     console.print(
                         f"[green]  ✓ {span_label} hoàn thành trong {time.perf_counter() - t_c0:.1f}s "
-                        f"(device={used_device}, segment={used_segment})[/green]"
+                        f"(engine={used_engine}, device={used_device}, segment={used_segment})[/green]"
                     )
                     vocal_chunks.append(c_voc)
                     bg_chunks.append(c_bg)
@@ -428,6 +490,7 @@ def run_stage1(
             _merge_chunks_streaming(bg_chunks, no_vocals_path, sr=sr, ch=ch, ov_samples=ov_samples)
             shutil.rmtree(chunks_dir, ignore_errors=True)
 
+            meta["engine_used"] = used_engine
             meta["device_used"] = used_device
             meta["segment_sec"] = used_segment
             meta["chunked"] = True
@@ -436,7 +499,7 @@ def run_stage1(
     meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
     console.print(
         f"[bold green]Stage 1 hoàn thành![/bold green] "
-        f"(device={meta['device_used']}, segment={meta['segment_sec']}, chunks={meta['chunk_count']})\n"
+        f"(engine={meta['engine_used']}, device={meta['device_used']}, segment={meta['segment_sec']}, chunks={meta['chunk_count']})\n"
         f"  - vocals.wav:    {vocals_path}\n"
         f"  - no_vocals.wav: {no_vocals_path}"
     )

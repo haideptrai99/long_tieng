@@ -19,6 +19,7 @@ from src.config import (
     load_config,
     slugify_video_name,
 )
+from src.stage1_demucs_rs import check_demucs_rs_cli
 from src.stage1_separate import run_stage1
 from src.stage2_tinyasr import check_tinyasr_cli
 from src.stage2_transcribe import run_stage2
@@ -89,6 +90,14 @@ def check_env(
         rb_detail if rb_ok else "Sẽ dùng FFmpeg atempo khi co giãn tốc độ",
     )
 
+    # Demucs-RS native CLI
+    drs_ok, drs_detail = check_demucs_rs_cli(cfg)
+    table.add_row(
+        "Demucs-RS CLI",
+        "[green]OK[/green]" if drs_ok else "[yellow]ON-DEMAND[/yellow]",
+        drs_detail,
+    )
+
     # TinyASR native CLI
     ta_ok, ta_detail = check_tinyasr_cli()
     table.add_row(
@@ -146,6 +155,7 @@ def check_env(
     console.print(
         Panel.fit(
             f"Workspace root: [bold]{(PROJECT_ROOT / cfg.project.workspace_dir)}[/bold]\n"
+            f"Stage 1 Separate: [bold]{cfg.stage1_separate.engine}[/bold] ({cfg.stage1_separate.model}) | "
             f"Stage 2 ASR: [bold]{cfg.stage2_transcribe.asr_engine}[/bold] "
             f"(WhisperX: {cfg.stage2_transcribe.model_size}) | "
             f"ZeroTTS voice: [bold]{cfg.stage4_tts.voice}[/bold]",
@@ -157,15 +167,25 @@ def check_env(
 @app.command("separate")
 def cmd_separate(
     video: Optional[Path] = typer.Option(None, "--video", "-v", help="Đường dẫn file video đầu vào."),
+    separate_engine: Optional[str] = typer.Option(
+        None, "--separate-engine", help="Engine tách giọng Stage 1: demucs_rs | demucs_py | auto."
+    ),
     skip_separate: bool = typer.Option(False, "--skip-separate", help="Bỏ qua Demucs, giữ track gốc."),
     force: bool = typer.Option(False, "--force", help="Chạy lại kể cả khi đã có checkpoint."),
 ) -> None:
-    """[Stage 1] Tách audio gốc thành vocals.wav và no_vocals.wav bằng Demucs."""
+    """[Stage 1] Tách audio gốc thành vocals.wav và no_vocals.wav (Demucs-RS Vulkan GPU hoặc Demucs PyTorch)."""
     cfg = load_config()
     video_path = _resolve_video_path(video)
     ws = get_video_workspace(cfg, slugify_video_name(video_path))
     try:
-        run_stage1(video_path, ws, cfg, skip_separate=skip_separate, force=force)
+        run_stage1(
+            video_path,
+            ws,
+            cfg,
+            engine=separate_engine,
+            skip_separate=skip_separate,
+            force=force,
+        )
     except NotImplementedError as exc:
         _handle_not_implemented(exc)
 

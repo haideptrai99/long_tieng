@@ -78,6 +78,37 @@ if (-not (Test-Path $tinyAsrDir)) {
     Write-Host "  [OK] vendor/tinyasr đã tồn tại." -ForegroundColor Green
 }
 
+$demucsRsDir = Join-Path $vendorDir "demucs_rs"
+$demucsRsExe = Join-Path $demucsRsDir "demucs.exe"
+if (-not (Test-Path $demucsRsExe)) {
+    New-Item -ItemType Directory -Path $demucsRsDir -Force | Out-Null
+    $demucsRepoDir = Join-Path $vendorDir "demucs-rs"
+    if ((-not $SkipRustBuild) -and (Get-Command "cargo" -ErrorAction SilentlyContinue)) {
+        Write-Host "  Cloning & building nikhilunni/demucs-rs (main, với --mcp daemon) -> vendor/demucs_rs/demucs.exe ..." -ForegroundColor Yellow
+        if (-not (Test-Path $demucsRepoDir)) {
+            git clone --depth 1 https://github.com/nikhilunni/demucs-rs.git $demucsRepoDir
+            if ($LASTEXITCODE -ne 0) { throw "Clone demucs-rs thất bại" }
+        }
+        & cargo build -p demucs-cli --release --manifest-path (Join-Path $demucsRepoDir "Cargo.toml")
+        if ($LASTEXITCODE -ne 0) { throw "Build demucs-cli thất bại" }
+        Copy-Item -Path (Join-Path $demucsRepoDir "target\release\demucs.exe") -Destination $demucsRsExe -Force
+        Write-Host "  [OK] Đã build $demucsRsExe (hỗ trợ --mcp daemon)" -ForegroundColor Green
+    } else {
+        Write-Host "  Downloading nikhilunni/demucs-rs (v0.3.4) -> vendor/demucs_rs/demucs.exe ..." -ForegroundColor Yellow
+        $zipPath = Join-Path $demucsRsDir "demucs-win.zip"
+        $extractDir = Join-Path $demucsRsDir "_extract"
+        Invoke-WebRequest -Uri "https://github.com/nikhilunni/demucs-rs/releases/download/v0.3.4/demucs-x86_64-pc-windows-msvc.zip" -OutFile $zipPath
+        Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
+        $foundExe = Get-ChildItem -Path $extractDir -Recurse -Filter "demucs.exe" | Select-Object -First 1
+        if (-not $foundExe) { throw "Không tìm thấy demucs.exe trong gói release demucs-rs" }
+        Move-Item -Path $foundExe.FullName -Destination $demucsRsExe -Force
+        Remove-Item -Path $zipPath, $extractDir -Recurse -Force -ErrorAction SilentlyContinue
+        Write-Host "  [OK] Đã tải $demucsRsExe" -ForegroundColor Green
+    }
+} else {
+    Write-Host "  [OK] vendor/demucs_rs/demucs.exe đã tồn tại." -ForegroundColor Green
+}
+
 # 3. Build Rust native CLI cho Stage 2 TinyASR (tools/tinyasr_cli)
 if (-not $SkipRustBuild) {
     Write-Step "3. Build Rust CLI Stage 2 TinyASR (tools/tinyasr_cli)"

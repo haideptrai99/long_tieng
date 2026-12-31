@@ -1,6 +1,6 @@
 # Product Requirements Document (PRD): Auto-ViDub Pipeline (All-in-One + Web Studio)
 
-**Phiên bản:** 3.2 (Production-Verified Spec — GTX 1050 Ti GPU + TinyASR Rust SIMD + ZeroTTS 0.3.0 GPU/Batch + Web Studio)  
+**Phiên bản:** 3.3 (Production-Verified Spec — GTX 1050 Ti GPU + Stage 1 Dual-Engine Demucs/Demucs-RS Daemon + TinyASR Rust SIMD + ZeroTTS 0.3.0 GPU/Batch + Web Studio)  
 **Vai trò thiết kế:** Principal Architect  
 **Môi trường phát triển mục tiêu:** Google Antigravity (Agentic IDE) + Windows (Python 3.12+, Rust/Cargo 1.85+, Node.js 24+, NVIDIA GTX 1050 Ti 4 GB VRAM)  
 **Mục tiêu cốt lõi:** Xây dựng hệ thống tự động hóa hoàn toàn quy trình từ Video gốc $\rightarrow$ Tách nền/Giọng nói (GPU) $\rightarrow$ Tạo SRT chuẩn dấu câu & timestamp (**TinyASR** Rust SIMD CPU mặc định / **WhisperX** GPU) $\rightarrow$ Dịch thuật ngữ cảnh & căn chỉnh độ dài tự động bằng **Google Gemini / `agy.EXE`** $\rightarrow$ Lồng tiếng Việt tự nhiên 100% offline bằng **ZeroTTS** $\rightarrow$ Khớp nhịp & Hòa âm Auto-Ducking xuất `video_vidub.mp4`, hỗ trợ cả **CLI** lẫn **Web Studio 1-Click Auto** bằng 100% thư viện miễn phí.
@@ -29,7 +29,7 @@ Mọi code trong dự án tuân thủ 4 nguyên tắc cốt lõi:
 | :--- | :--- | :--- | :--- |
 | **Core Runtime** | Ngôn ngữ & Validation | **Python 3.12+**, `pydantic`, `rich`, `typer`, `PyYAML`, `python-dotenv` | Mạnh về AI/Audio, validate JSON chặt chẽ, CLI đẹp, cấu hình `.env` + `config.yaml`. |
 | **Media I/O** | Tách/Ghép Audio-Video | **FFmpeg 9.x** (`ffmpeg-python`) | Xử lý cực nhanh, hỗ trợ `atempo`, `loudnorm`, `sidechaincompress`, `alimiter`. |
-| **Stage 1: Separation** | Tách giọng & Nhạc nền | **`facebookresearch/demucs`** (`htdemucs`, `torch 2.6.0+cu124`) | Tách Vocal và BGM/SFX sắc nét, chạy GPU 4 GB VRAM với `--segment` chống OOM. |
+| **Stage 1: Separation** | Tách giọng & Nhạc nền | **`facebookresearch/demucs`** (`demucs_py` mặc định, CUDA `cu124`) / **`nikhilunni/demucs-rs`** (`demucs_rs`, Rust/Burn Vulkan GPU, persistent `--mcp` daemon) | `demucs_py` nhanh gấp ~1.89× `demucs_rs` Warm Daemon trên GTX 1050 Ti (3p51s: `55.03s` vs `104.24s`); `demucs_rs` không phụ thuộc PyTorch, giữ sẵn shader/model qua `--mcp` (bỏ ~60s init), hữu ích cho GPU Vulkan (AMD/Intel) và tự fallback về `demucs_py` nếu lỗi. |
 | **Stage 2: ASR & Align** | Speech-to-Text + Dấu câu | **`dkaraush/tinyasr`** (mặc định, Rust SIMD INT4 CPU qua `tools/tinyasr_cli`, 0 MB VRAM) / **`m-bain/whisperX`** (`faster-whisper` `medium` `int8` GPU) | TinyASR nhanh gấp ~4.5× WhisperX GPU (8p53s trong **27.8s**, 0 VRAM, ~32 MB/model); giữ WhisperX khi cần độ chính xác tối đa cho thuật ngữ/tên riêng hiếm. |
 | **Stage 3: Translation** | Dịch ngữ cảnh & Căn nhịp | **Google Gemini (Helium Low)** @ Antigravity / **`agy.EXE`** | Chạy tự động song song 3 luồng không cần API key, kiểm duyệt chặt bằng Pydantic. |
 | **Stage 4: TTS** | Giọng đọc Tiếng Việt | **`zeroweight-ai/ZeroTTS` 0.3.0** (PyTorch GPU `model.safetensors` + `synthesize_batch`, fallback ONNX CPU, 48kHz Offline) | **100% offline cục bộ**, 0 rate-limit, 8 giọng Nam/Nữ tự nhiên, tăng tốc **~16×** bằng GPU batch trên GTX 1050 Ti, đọc tốt từ tiếng Anh xen kẽ. |
@@ -74,13 +74,19 @@ Mọi code trong dự án tuân thủ 4 nguyên tắc cốt lõi:
 
 ## 4. Đặc tả Kỹ thuật Chi tiết từng Giai đoạn
 
-### Stage 1: Tách Vocal & Nhạc nền (`src/stage1_separate.py`)
+### Stage 1: Tách Vocal & Nhạc nền (`src/stage1_separate.py` & `src/stage1_demucs_rs.py`)
+Hỗ trợ 2 engine chọn linh hoạt qua `stage1_separate.engine` (`"demucs_py"` mặc định | `"demucs_rs"` | `"auto"`), cờ CLI `--separate-engine`, và Web Studio:
 * Trích xuất audio `raw_audio.wav` (stereo, 44.1kHz, PCM 16-bit) bằng FFmpeg.
-* Kiểm tra tương thích kernel CUDA (`torch.zeros(1, device="cuda")`) và dung lượng VRAM trước khi chạy.
-* Chạy `demucs --two-stems=vocals -n htdemucs --shifts 0 --overlap 0.15 -j 1 --segment <sec>` kèm `PYTORCH_CUDA_ALLOC_CONF=max_split_size_mb:128`.
-* **Chống tràn VRAM 4 GB:** Tự động thử giảm dần `--segment` (`5s → 4s → 3s`) nếu gặp CUDA OOM trước khi fallback sang CPU.
-* **Chunked Demucs chống tràn RAM cho video dài (`chunk_sec: 600`, `chunk_overlap_sec: 2.0`):** Khi audio dài hơn `600s` (10 phút), tự động cắt và tách lần lượt từng chunk 10 phút kèm overlap 2s (giữ peak RAM ~2 GB thay vì ~20 GB trên video 1.5 tiếng), lưu checkpoint từng chunk tại `_demucs_chunks/`, hỗ trợ `cancel_event` từ Web Studio, rồi ghép streaming bằng `soundfile.SoundFile` với crossfade tuyến tính 2s (0-sample drift).
-* Lưu metadata `stage1_meta.json` và hỗ trợ cờ `--skip-separate` (nếu bỏ qua, Stage 6 tự động hạ âm lượng track gốc xuống $-18\text{ dB}$).
+* **Engine mặc định — `demucs_py` (PyTorch CUDA/CPU):**
+  * Kiểm tra tương thích kernel CUDA (`torch.zeros(1, device="cuda")`) và dung lượng VRAM trước khi chạy.
+  * Chạy `demucs --two-stems=vocals -n htdemucs --shifts 0 --overlap 0.15 -j 1 --segment <sec>` kèm `PYTORCH_CUDA_ALLOC_CONF=max_split_size_mb:128`.
+  * **Chống tràn VRAM 4 GB:** Tự động thử giảm dần `--segment` (`5s → 4s → 3s`) nếu gặp CUDA OOM trước khi fallback sang CPU.
+* **Engine thay thế — `demucs_rs` (`nikhilunni/demucs-rs`, Rust/Burn Vulkan GPU):**
+  * Sử dụng `vendor/demucs_rs/demucs.exe` (build release từ `vendor/demucs-rs` `main` có `--mcp`, hoặc tự tải prebuilt `v0.3.4` on-demand).
+  * Chạy chế độ **Persistent Daemon (`DemucsRsDaemon` qua `demucs --mcp` JSON-RPC)** để giữ sẵn Vulkan shader pipelines & weights trong bộ nhớ (tiết kiệm ~60s khởi tạo từ lần 2 / chunk 2), hỗ trợ `notifications/progress` & `notifications/cancelled`, tự động gọi `shutdown_demucs_rs_daemon()` để nhả ~1.4 GB VRAM trước WhisperX CUDA hoặc khi tắt server.
+  * Tách `-s vocals` rồi dùng streaming NumPy xuất `vocals.wav` & `no_vocals.wav = clip(raw - vocals, -1, 1)` chuẩn `PCM_16` (0-sample drift, tiết kiệm 4× đĩa tạm), tự động fallback sang `demucs_py` nếu gặp lỗi Vulkan/OOM.
+* **Chunked Demucs chống tràn RAM cho video dài (`chunk_sec: 600`, `chunk_overlap_sec: 2.0`):** Áp dụng cho cả 2 engine khi audio dài hơn `600s` (10 phút), lưu checkpoint từng chunk tại `_demucs_chunks/`, hỗ trợ `cancel_event` từ Web Studio, rồi ghép streaming bằng `soundfile.SoundFile` với crossfade tuyến tính 2s (0-sample drift).
+* Lưu metadata `stage1_meta.json` (có trường `engine_requested`, `engine_used`) và hỗ trợ cờ `--skip-separate` (nếu bỏ qua, Stage 6 tự động hạ âm lượng track gốc xuống $-18\text{ dB}$).
 
 ### Stage 2: Tạo SRT chuẩn dấu câu & Timestamp (`src/stage2_transcribe.py` & `src/stage2_tinyasr.py`)
 Hỗ trợ 2 engine chọn linh hoạt qua `stage2_transcribe.asr_engine` (`"tinyasr"` mặc định | `"whisperx"` | `"auto"`), cờ CLI `--asr-engine`, và Web Studio:
@@ -218,7 +224,8 @@ long_tieng/
 ├── src/
 │   ├── __init__.py
 │   ├── config.py               # Pydantic config loader & Windows-safe helpers
-│   ├── stage1_separate.py      # FFmpeg + Chunked Demucs GPU (chống tràn VRAM 4GB & RAM 16GB)
+│   ├── stage1_demucs_rs.py     # Demucs-RS backend: Persistent --mcp Vulkan daemon + streaming raw-vocals
+│   ├── stage1_separate.py      # FFmpeg + Dual-Engine Chunked Demucs (PyTorch CUDA / Demucs-RS Vulkan)
 │   ├── stage2_tinyasr.py       # TinyASR backend: auto-gunzip/download model + native Rust CLI runner
 │   ├── stage2_transcribe.py    # Dual-engine ASR (TinyASR mặc định / WhisperX GPU) + Smart Segmentation
 │   ├── stage3_translate.py     # Prepare, Pydantic Validate, Merge, Apply Overflow
@@ -251,3 +258,4 @@ long_tieng/
 | **Phase 6** | **Auto-ViDub Web Studio** (FastAPI + React/Vite/Tailwind SPA + `agy.EXE` auto + `start_web.bat`) | **Done** | Build `frontend/dist/` (0 lỗi TS); kiểm thử live PASS |
 | **Phase 7** | **ZeroTTS 0.3.0 GPU + `synthesize_batch`, Stage 5 NumPy Sync & Stage 1 Chunked Demucs** (`vendor/ZeroTTS`, OOM fallback, NumPy mixing, chunk 600s + crossfade 2s) | **Done** | GTX 1050 Ti: Stage 4 GPU ~3s vs CPU ~49s (~16×); Stage 5 (113 câu): **~91s → 3.24s** (~28×); Stage 1 Chunked Demucs PASS 0-sample drift |
 | **Phase 8** | **Stage 2 TinyASR Rust SIMD INT4 (Mặc định, Song song WhisperX)** (`tools/tinyasr_cli`, `src/stage2_tinyasr.py`, dual-engine CLI & Web Studio) | **Done** | Full 8p53s: TinyASR **27.81s** decode (**29.55s** tổng, `RTF = 0.052`, **0 MB VRAM**, 116 segments) vs WhisperX **~2p14s** (~4.5×); WhisperX fallback PASS |
+| **Phase 9** | **Stage 1 Dual-Engine `demucs-rs` (`--mcp` Persistent Daemon Vulkan GPU) song song PyTorch Demucs** (`src/stage1_demucs_rs.py`, `DemucsRsDaemon`, auto-shutdown VRAM, CLI & Web Studio) | **Done** | GTX 1050 Ti (3p51s / `230.97s`): `demucs_rs` Cold **164.43s** → Warm Daemon **104.24s** (**tiết kiệm 60.20s**, 0-sample drift, `vocals corr 0.9953`, nhả VRAM `2322→895 MiB`) vs `demucs_py` CUDA **55.03s** (~1.89× nhanh hơn) |

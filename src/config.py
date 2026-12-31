@@ -37,6 +37,11 @@ class HardwareConfig(BaseModel):
 
 
 class Stage1Config(BaseModel):
+    engine: str = "demucs_py"  # demucs_py (mặc định CUDA) | demucs_rs (Vulkan GPU) | auto
+    demucs_rs_bin: Path = Field(default=Path("vendor/demucs_rs/demucs.exe"))
+    demucs_rs_release_tag: str = "v0.3.4"
+    demucs_rs_daemon: bool = True
+    demucs_rs_keep_alive: bool = True
     model: str = "htdemucs"
     sample_rate: int = 44100
     channels: int = 2
@@ -165,6 +170,8 @@ def load_config(config_path: Path | None = None) -> AppConfig:
             cfg.hardware.max_cpu_percent = max(10, min(100, int(max_cpu)))
         except ValueError:
             pass
+    if sep_engine := os.getenv("SEPARATE_ENGINE"):
+        cfg.stage1_separate.engine = sep_engine.strip().lower()
     if asr_engine := os.getenv("ASR_ENGINE"):
         cfg.stage2_transcribe.asr_engine = asr_engine.strip().lower()
     if model := os.getenv("WHISPER_MODEL"):

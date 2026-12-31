@@ -26,6 +26,7 @@ from src.config import (
     load_config,
     slugify_video_name,
 )
+from src.stage1_demucs_rs import shutdown_demucs_rs_daemon
 from src.stage1_separate import run_stage1
 from src.stage2_transcribe import run_stage2
 from src.stage3_auto_agy import (
@@ -45,7 +46,7 @@ from src.stage6_mux import run_stage6
 ANSI_RE = re.compile(r"\x1B\[[0-?]*[ -/]*[@-~]")
 
 STAGE_LABELS: list[tuple[int, str]] = [
-    (1, "Tách giọng & nhạc nền (Demucs GPU)"),
+    (1, "Tách giọng & nhạc nền (Demucs GPU / Demucs-RS)"),
     (2, "Nhận diện & căn timestamp (TinyASR / WhisperX)"),
     (3, "Dịch ngữ cảnh tự động (agy.EXE)"),
     (4, "Tổng hợp giọng tiếng Việt (ZeroTTS)"),
@@ -56,6 +57,7 @@ STAGE_LABELS: list[tuple[int, str]] = [
 
 class JobCreateRequest(BaseModel):
     video_path: str = Field(..., min_length=1)
+    separate_engine: str = ""
     asr_engine: str = "tinyasr"
     voice: str = "quangminh"
     tts_device: str = "auto"
@@ -112,6 +114,7 @@ class JobRecord:
             "slug": self.slug,
             "video_name": self.video_name,
             "video_path": str(self.video_path),
+            "separate_engine": self.request.separate_engine,
             "asr_engine": self.request.asr_engine,
             "voice": self.request.voice,
             "tts_device": self.request.tts_device,
@@ -340,16 +343,25 @@ class JobManager:
                     self._set_stage(job, 1, "skipped", detail="Dùng checkpoint sẵn có")
                 else:
                     t0 = time.perf_counter()
-                    self._set_stage(job, 1, "running")
+                    sep_eng = (req.separate_engine or cfg.stage1_separate.engine or "demucs_py").strip().lower()
+                    sep_label = (
+                        "Bỏ qua Demucs"
+                        if req.skip_separate
+                        else ("Demucs-RS Vulkan" if sep_eng == "demucs_rs" else "Demucs PyTorch")
+                    )
+                    self._set_stage(job, 1, "running", detail=sep_label)
                     run_stage1(
                         job.video_path,
                         ws,
                         cfg,
+                        engine=sep_eng,
                         skip_separate=req.skip_separate,
                         force=_force_for(1),
                         cancel_event=job.cancel_event,
                     )
-                    self._set_stage(job, 1, "done", duration_sec=time.perf_counter() - t0)
+                    if not cfg.stage1_separate.demucs_rs_keep_alive:
+                        shutdown_demucs_rs_daemon()
+                    self._set_stage(job, 1, "done", duration_sec=time.perf_counter() - t0, detail=sep_label)
 
                 # --- STAGE 2 ---
                 self._check_cancel(job)
@@ -358,6 +370,9 @@ class JobManager:
                 else:
                     t0 = time.perf_counter()
                     asr_label = "TinyASR CPU" if req.asr_engine.lower() == "tinyasr" else "WhisperX"
+                    if req.asr_engine.lower() != "tinyasr":
+                        # WhisperX CUDA cần ~2.2 GB VRAM; tắt demucs-rs daemon (~1.26 GB VRAM) để an toàn trên GPU 4 GB
+                        shutdown_demucs_rs_daemon()
                     self._set_stage(job, 2, "running", detail=asr_label)
                     run_stage2(
                         ws / "vocals.wav",

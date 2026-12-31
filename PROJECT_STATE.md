@@ -1,13 +1,14 @@
 # PROJECT_STATE — Auto-ViDub Pipeline & Web Studio
 
-**Cập nhật lần cuối:** 2026-12-30  
-**Phiên bản PRD đồng bộ:** v3.2 (`PRD_Auto_ViDub_Pipeline.md`)  
-**Trạng thái dự án:** **HOÀN THÀNH TOÀN BỘ 8 PHASE — BAO GỒM ZEROTTS GPU/BATCH, STAGE 5 NUMPY SYNC, STAGE 1 CHUNKED DEMUCS & STAGE 2 TINYASR RUST SIMD (`feat/tinyasr-new`)**
+**Cập nhật lần cuối:** 2026-12-31  
+**Phiên bản PRD đồng bộ:** v3.3 (`PRD_Auto_ViDub_Pipeline.md`)  
+**Trạng thái dự án:** **HOÀN THÀNH TOÀN BỘ 9 PHASE — BAO GỒM STAGE 1 DUAL-ENGINE DEMUCS-RS (`--mcp` DAEMON) / PYTORCH (`feat/demucs-rs`), STAGE 2 TINYASR RUST SIMD, ZEROTTS GPU/BATCH & STAGE 5 NUMPY SYNC**
 
 ---
 
 ## 1. Thông tin Môi trường (Windows)
-- **Workspace (Worktree):** `d:\long_tieng-zerotts-gpu` (branch `feat/tinyasr-new`, tách biệt với `d:\long_tieng` `main`)
+- **Workspace (Worktree):** `d:\long_tieng-demucs-rs` (branch `feat/demucs-rs`, tách biệt với `d:\long_tieng` `main`)
+- **Demucs-RS Source & Native CLI:** `vendor/demucs-rs` (gitignored, clone từ `https://github.com/nikhilunni/demucs-rs` `main`, Apache-2.0) + Rust release binary `vendor/demucs_rs/demucs.exe` (`lto = true`, `opt-level = 3`, hỗ trợ persistent `--mcp` daemon trên Vulkan 1.4.312)
 - **ZeroTTS Source:** `vendor/ZeroTTS` (gitignored, clone từ `https://github.com/zeroweight-ai/ZeroTTS`, `zerotts==0.3.0` cài editable `pip install -e "vendor/ZeroTTS[torch]"`)
 - **TinyASR Source & Native CLI:** `vendor/tinyasr` (gitignored, clone từ `https://github.com/dkaraush/tinyasr`, Apache-2.0) + Rust CLI `tools/tinyasr_cli/target/release/tinyasr_cli.exe` (`cargo 1.101.0` / `rustc 1.101.0`, build với `RUSTFLAGS="-C target-cpu=native"`) + model giải nén tại `vendor/tinyasr_models/`
 - **Python:** `3.12.10` (môi trường ảo `.venv/` độc lập — đã cài đầy đủ AI/Audio + FastAPI/Uvicorn + `zerotts[torch]`)
@@ -29,11 +30,15 @@
 | **Phase 6** | **Auto-ViDub Web Studio** (FastAPI + React/Vite/Tailwind SPA + `agy.EXE` 3 luồng + `.bat` launchers) | **Done** | Build `frontend/dist/` (0 lỗi TS); kiểm thử live & API PASS |
 | **Phase 7** | **ZeroTTS 0.3.0 GPU + `synthesize_batch`, Stage 5 NumPy Sync & Stage 1 Chunked Demucs** (`model.safetensors`, OOM fallback, NumPy in-place mixing, chunk 600s + crossfade 2s) | **Done** | GTX 1050 Ti: Stage 4 GPU `batch=8` **~3s** vs CPU **~49s** (~16×); Stage 5 (113 câu): **~91s → 3.24s** (~28×); Stage 1 Chunked Demucs PASS 0-sample drift (`1,323,008` frames) |
 | **Phase 8** | **Stage 2 TinyASR Rust SIMD INT4 (Mặc định, Song song WhisperX)** (`tools/tinyasr_cli`, `src/stage2_tinyasr.py`, auto-gunzip/download model, CLI `--asr-engine`, Web Studio dropdown) | **Done** | Full 8p53s (`533.2s`): TinyASR **27.81s** decode (**29.55s** tổng, `RTF = 0.052`, **0 MB VRAM**, 116 segments) vs WhisperX **~2p14s** (~4.5× nhanh hơn); WhisperX fallback PASS trên `test_clip_30s` |
+| **Phase 9** | **Stage 1 Dual-Engine `demucs-rs` (`--mcp` Persistent Daemon Vulkan GPU) song song PyTorch Demucs** (`src/stage1_demucs_rs.py`, build `vendor/demucs-rs` `main` có `--mcp`, `DemucsRsDaemon` giữ sẵn shader/model + `notifications/progress`/`cancelled` + auto-shutdown nhả VRAM, streaming `raw - vocals` 0-sample drift, CLI `--separate-engine`, Web Studio dropdown) | **Done** | GTX 1050 Ti 4 GB (`I made a FREE alternative to ElevenLabs`, 3p51s / `230.97s`): `demucs_rs` Cold **164.43s** → Warm Daemon **104.24s** (**tiết kiệm 60.20s**, `RTF 0.451`, `vocals corr 0.9953`, 0-sample drift, nhả VRAM `2322→895 MiB`) vs `demucs_py` CUDA **55.03s** (`RTF 0.238`, ~1.89× nhanh hơn) → giữ `demucs_py` mặc định, `demucs_rs` daemon làm engine thứ 2 |
 
 ---
 
 ## 3. Kiến trúc Runtime & Tối ưu đã Áp dụng
-- **Stage 1 (`src/stage1_separate.py`):** Demucs `htdemucs` trên GPU GTX 1050 Ti với `PYTORCH_CUDA_ALLOC_CONF=max_split_size_mb:128`, `--shifts 0`, `--overlap 0.15`, `-j 1`, `--segment 5` (tự động fallback `5s → 4s → 3s → CPU`). Tự động kích hoạt **Chunked Demucs** (`chunk_sec: 600`, `chunk_overlap_sec: 2.0`) cho video dài > 10 phút: giữ RAM ~2 GB trên máy 16 GB RAM (tránh treo máy trên video 92 phút), lưu checkpoint từng chunk, hỗ trợ `cancel_event`, và ghép streaming crossfade tuyến tính (khớp chính xác 0-sample).
+- **Stage 1 (`src/stage1_separate.py` & `src/stage1_demucs_rs.py`):** Hỗ trợ dual-engine qua `stage1_separate.engine` (`"demucs_py"` mặc định | `"demucs_rs"` | `"auto"`):
+  - **`demucs_py` (mặc định trên NVIDIA CUDA):** Demucs `htdemucs` trên GPU GTX 1050 Ti với `PYTORCH_CUDA_ALLOC_CONF=max_split_size_mb:128`, `--shifts 0`, `--overlap 0.15`, `-j 1`, `--segment 5` (tự động fallback `5s → 4s → 3s → CPU`). Nhanh gấp **~1.89×** `demucs_rs` Warm Daemon (`55.03s` vs `104.24s` trên video 3p51s) và **~3.6×** one-shot (`16.49s` vs `59.32s` trên clip 30s).
+  - **`demucs_rs` (`nikhilunni/demucs-rs`, Rust/Burn Vulkan GPU — Persistent `--mcp` Daemon):** Build từ `vendor/demucs-rs` (`main`) ra `vendor/demucs_rs/demucs.exe` hỗ trợ `--mcp` JSON-RPC (`DemucsRsDaemon` giữ sẵn Vulkan shader pipelines + model `htdemucs` trong bộ nhớ để bỏ ~60s khởi tạo từ lần 2 / chunk 2, tự nhả ~1.4 GB VRAM trước WhisperX hoặc khi tắt server), chạy `-s vocals` + streaming NumPy xuất `vocals.wav` & `no_vocals.wav = raw - vocals` chuẩn `PCM_16` (0-sample drift, `vocals corr = 0.9953`), tự fallback về `demucs_py` nếu gặp lỗi.
+  - Tự động kích hoạt **Chunked Demucs** (`chunk_sec: 600`, `chunk_overlap_sec: 2.0`) cho video dài > 10 phút trên cả 2 engine: giữ RAM ~2 GB trên máy 16 GB RAM, lưu checkpoint từng chunk, hỗ trợ `cancel_event`, và ghép streaming crossfade tuyến tính (0-sample drift).
 - **Stage 2 (`src/stage2_transcribe.py` & `src/stage2_tinyasr.py`):** Hỗ trợ dual-engine qua `asr_engine` (`"tinyasr"` mặc định | `"whisperx"` | `"auto"`):
   - **TinyASR (`asr_engine: "tinyasr"`, mặc định):** Gọi native Rust CLI `tools/tinyasr_cli/target/release/tinyasr_cli.exe` (0 dependency, thuần CPU SIMD INT4, **0 MB VRAM**, streaming sliding-window ~2–3 MB audio RAM, `beam=4`, `--threads` tôn trọng trần `max_cpu_percent: 80`, hỗ trợ `cancel_event` & context biasing từ tên video). Tự động giải nén từ `vendor/tinyasr/models/` hoặc tải on-demand từ HuggingFace/GitHub vào `vendor/tinyasr_models/`. Xuất word-level timestamps kèm dấu câu đổ thẳng vào `smart_segment_words()` (full 8p53s chỉ tốn **27.81s**, `RTF = 0.052`, 116 segments).
   - **WhisperX (`asr_engine: "whisperx"`):** Giữ nguyên toàn bộ pipeline WhisperX `medium` trên `cuda` (`compute_type="int8"`), tự động giới hạn `batch_size <= 2` cho GPU `<= 4.5 GB` VRAM (chống WDDM swap sang RAM), `TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1`.
@@ -48,7 +53,7 @@
 - **Web Studio (`web/app.py`, `web/job_manager.py`, `frontend/`):**
   - Hàng đợi **1 job hoạt động tại 1 thời điểm** (an toàn VRAM 4 GB), hỗ trợ Hủy (Cancel) & Chạy lại từ Stage bất kỳ (Resumable).
   - Live log realtime qua SSE (`/api/jobs/{id}/events`), upload streaming (`/api/upload`), phát video HTTP Range (`/api/projects/{slug}/video`), phụ đề WebVTT/SRT (`/api/projects/{slug}/subtitle/{lang}`), lịch sử dự án `workspace/` (`/api/projects`).
-  - Hỗ trợ tùy chọn **Engine Nhận diện giọng nói Stage 2 (`tinyasr` / `whisperx`)**, **Thiết bị ZeroTTS (`auto`/`cuda`/`cpu`)** và **Batch size GPU (`1/2/4/8/16`)** ngay trên `UploadConfigCard` (`/api/config` + `JobCreateRequest`).
+  - Hỗ trợ tùy chọn **Engine Tách giọng Stage 1 (`demucs_py` / `demucs_rs`)**, **Engine Nhận diện giọng nói Stage 2 (`tinyasr` / `whisperx`)**, **Thiết bị ZeroTTS (`auto`/`cuda`/`cpu`)** và **Batch size GPU (`1/2/4/8/16`)** ngay trên `UploadConfigCard` (`/api/config` + `JobCreateRequest`). Tự động gọi `shutdown_demucs_rs_daemon()` trước WhisperX CUDA để bảo vệ VRAM 4 GB.
   - Khởi động 1-click: `start_web.bat` (mặc định cổng `8001` trong worktree, đổi được qua biến `PORT`, tự dọn tiến trình cũ và mở trình duyệt) | Dừng hẳn: `Ctrl+C` hoặc `stop_web.bat`.
 
 ---
@@ -69,6 +74,9 @@
 
 # Dừng hẳn Web Studio trên cổng 8001
 .\stop_web
+
+# Chạy Stage 1 CLI bằng Demucs PyTorch (mặc định, nhanh nhất trên CUDA) hoặc Demucs-RS (Vulkan --mcp daemon)
+.\.venv\Scripts\python.exe main.py separate -v "video_demo/I made a FREE alternative to ElevenLabs (Google Antigravity).mp4" --separate-engine demucs_rs --force
 
 # Chạy Stage 2 CLI bằng TinyASR (mặc định, 0 VRAM) hoặc WhisperX (GPU CUDA)
 .\.venv\Scripts\python.exe main.py transcribe -v the_home_repo_the_effortless_multi_repo_agent_setup --asr-engine tinyasr --force

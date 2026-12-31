@@ -17,6 +17,14 @@ hardware:
   low_priority: true
 
 stage1_separate:
+  # "demucs_py" (mặc định: PyTorch CUDA nhanh gấp ~3.6x trên GTX 1050 Ti) | "demucs_rs" (Rust/Burn Vulkan GPU, 0 PyTorch) | "auto"
+  engine: "demucs_py"
+  demucs_rs_bin: "vendor/demucs_rs/demucs.exe"
+  demucs_rs_release_tag: "v0.3.4"
+  # Dùng chế độ persistent `demucs --mcp` giữ sẵn Vulkan shaders & model trong bộ nhớ (0s khởi tạo từ lần 2 / chunk 2)
+  demucs_rs_daemon: true
+  # Giữ daemon sống giữa các job Web Studio (tự tắt khi cần VRAM cho WhisperX hoặc tắt server)
+  demucs_rs_keep_alive: true
   model: "htdemucs"
   sample_rate: 44100
   channels: 2

@@ -63,3 +63,12 @@
 - [x] Tích hợp dual-engine (`tinyasr` / `whisperx` / `auto`) vào `src/stage2_transcribe.py`, CLI (`main.py transcribe --asr-engine`, `check-env`) và Web Studio (`web/app.py`, `web/job_manager.py`, `frontend/`) + rebuild `frontend/dist/` (0 lỗi TS)
 - [x] Benchmark & kiểm chứng thực tế trên `The Home Repo` (8p53s): TinyASR **27.81s** decode (**29.55s** tổng, `RTF = 0.052`, **0 MB VRAM**, 116 segments) nhanh gấp **~4.5×** WhisperX (`~2p14s`); kiểm chứng WhisperX fallback PASS trên `test_clip_30s`
 - [x] Đồng bộ toàn bộ tài liệu (`.env.example`, `README.md`, `PROJECT_STATE.md`, `PRD_Auto_ViDub_Pipeline.md` v3.2, `PRD_Auto_ViDub_Web_Studio.md` v1.2, `todo.md`)
+
+## Phase 9 — Stage 1 Dual-Engine `demucs-rs` (`feat/demucs-rs`)
+- [x] Triển khai `src/stage1_demucs_rs.py`: tự động tải prebuilt Windows `nikhilunni/demucs-rs` (`v0.3.4`) vào `vendor/demucs_rs/demucs.exe`, chạy `-m htdemucs -s vocals` trên Vulkan GPU, streaming NumPy xuất `vocals.wav` & `no_vocals.wav = raw - vocals` chuẩn `PCM_16` (0-sample drift), hỗ trợ `cancel_event`
+- [x] Tích hợp dual-engine (`demucs_py` | `demucs_rs` | `auto`) + auto-fallback về `demucs_py` trong `src/stage1_separate.py`, `src/config.py`, `config.yaml`, `.env.example`, `main.py` (`--separate-engine`, `check-env`), và `setup_worktree.ps1`
+- [x] Benchmark thực tế trên GTX 1050 Ti 4 GB VRAM (`test_clip_30s`): `demucs_rs` Vulkan **59.32s** (0 OOM, lần đầu cold run 252.8s gồm tải binary+model+compile shader) vs `demucs_py` CUDA **16.49s** (~3.6× nhanh hơn) → giữ `demucs_py` mặc định, `demucs_rs` làm engine thứ 2
+- [x] Tích hợp dropdown chọn Stage 1 Engine vào Web Studio (`web/app.py`, `web/job_manager.py`, `frontend/src/api.ts`, `frontend/src/components/UploadConfigCard.tsx`) và build `frontend/dist/` (0 lỗi TS)
+- [x] Kiểm chứng API `/api/config`, streaming 0-sample drift & reconstruction, `main.py check-env`, và đồng bộ tài liệu
+- [x] Nâng cấp `demucs-rs` lên chế độ **Persistent Daemon (`demucs --mcp`)** build từ `vendor/demucs-rs` (`main`, `lto = true`, `opt-level = 3`) + `DemucsRsDaemon` JSON-RPC (`notifications/progress`, `notifications/cancelled`, tự động `shutdown_demucs_rs_daemon()` nhả VRAM trước WhisperX / `atexit`)
+- [x] Benchmark trên `I made a FREE alternative to ElevenLabs (Google Antigravity).mp4` (3p51s / `230.97s`, GTX 1050 Ti): `demucs_rs` Cold **164.43s** → Warm Daemon **104.24s** (**tiết kiệm 60.20s**, 0-sample drift, `vocals corr = 0.9953`, nhả VRAM `2322 → 895 MiB`) vs `demucs_py` CUDA **55.03s** (~1.89× nhanh hơn)
