@@ -40,8 +40,11 @@ Hệ thống tự động hóa hoàn toàn quy trình **lồng tiếng Việt ch
 # Setup trong worktree hiện tại
 .\setup_worktree.ps1
 
-# Hoặc tạo git worktree mới (tự copy vendor/ loại trừ target/ & tạo .venv độc lập bằng uv hardlink)
+# Hoặc tạo git worktree mới (tự đặt tại ..\long_tieng-my-feature, copy vendor/ loại trừ target/ & tạo .venv độc lập bằng uv hardlink)
 .\setup_worktree.ps1 -Branch feat/my-feature
+
+# Tạo worktree mới với đường dẫn & nhánh gốc chỉ định (ví dụ tách từ feat/demucs-rs)
+.\setup_worktree.ps1 -Branch feat/ten-feature -WorktreePath D:\long_tieng-ten-feature -BaseRef feat/demucs-rs
 
 # Tạo worktree mới cực nhanh (dùng junction .venv 0.1s khi không đổi thư viện Python)
 .\setup_worktree.ps1 -Branch feat/my-feature -ShareVenv

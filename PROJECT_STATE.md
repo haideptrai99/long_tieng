@@ -92,6 +92,8 @@ git -C vendor\ZeroTTS pull
 
 # Tạo git worktree mới & setup tự động (copy độc lập vendor/, tạo .venv bằng uv hardlink D:\.uv-cache)
 .\setup_worktree.ps1 -Branch feat/my-feature
+# Hoặc chỉ định rõ đường dẫn & nhánh gốc:
+.\setup_worktree.ps1 -Branch feat/ten-feature -WorktreePath D:\long_tieng-ten-feature -BaseRef feat/demucs-rs
 
 # Kiểm tra môi trường CLI
 .\.venv\Scripts\python.exe main.py check-env
