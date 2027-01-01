@@ -1,35 +1,65 @@
 ﻿<#
 .SYNOPSIS
-    Cài đặt độc lập & đầy đủ toàn bộ môi trường Auto-ViDub (vendor, Rust TinyASR CLI, Python .venv CUDA 12.4, Frontend npm).
+    Tạo git worktree mới (tùy chọn) và cài đặt độc lập toàn bộ môi trường Auto-ViDub
+    (vendor ZeroTTS/TinyASR/Demucs-RS --mcp, Rust CLI, Python .venv CUDA 12.4, Frontend npm).
 
 .DESCRIPTION
     Không dùng junction dùng chung giữa các worktree để tránh xung đột phiên bản thư viện.
-    Script tự động thực hiện từ A -> Z:
-    1. Kiểm tra công cụ nền (git, python, ffmpeg, rustc/cargo, node/npm).
-    2. Clone `zeroweight-ai/ZeroTTS` và `dkaraush/tinyasr` vào `vendor/`.
-    3. Build native Rust CLI `tools/tinyasr_cli/target/release/tinyasr_cli.exe` (0 crate ngoài, --locked, SIMD native).
-    4. Tạo `.venv`, cài PyTorch 2.6.0+cu124 (hỗ trợ GTX 1050 Ti sm_61), `requirements.txt` và `vendor/ZeroTTS[torch]`.
-    5. Cài độc lập `frontend/node_modules` (`npm ci`) và build `frontend/dist/` (nếu cần).
-    6. Tạo `.env` từ `.env.example` (nếu chưa có) và chạy `main.py check-env`.
+    Script hỗ trợ 2 chế độ:
+      - Tạo worktree mới & setup tự động từ A -> Z: truyền `-Branch <tên_nhánh>` (tùy chọn `-WorktreePath`, `-BaseRef`).
+      - Setup ngay trong worktree hiện tại: chạy trực tiếp `.\setup_worktree.ps1` không cần `-Branch`.
+
+    Các bước tự động:
+    1. (Nếu có `-Branch`) Tạo git worktree mới qua `git worktree add` và chuyển mục tiêu setup sang worktree mới.
+    2. Kiểm tra công cụ nền (git, python, ffmpeg, rustc/cargo, node/npm).
+    3. Thiết lập `vendor/` độc lập:
+       - Khi tạo worktree mới (và không bật `-FreshVendor`): tự động copy độc lập toàn bộ `vendor/` (`ZeroTTS`, `tinyasr`, `tinyasr_models`, `demucs_rs`, `demucs-rs`) từ worktree nguồn bằng `robocopy` đa luồng, tự loại trừ thư mục `target/` (~1.2 GB rác build) để tiết kiệm ~14 phút build `demucs-rs` và 1.3 GB tải `tinyasr`.
+       - Nếu thiếu thư mục nào (hoặc bật `-FreshVendor`): tự động `git clone` / build / download từ GitHub.
+    4. Build native Rust CLI `tools/tinyasr_cli/target/release/tinyasr_cli.exe` (0 crate ngoài, --locked, SIMD native).
+    5. Tạo `.venv` độc lập siêu tốc bằng `uv` + NTFS hardlink cache cùng ổ (`<Drive>:\.uv-cache`, tự fallback `pip` nếu chưa cài `uv`), cài PyTorch 2.6.0+cu124 (GTX 1050 Ti sm_61), `requirements.txt` và `vendor/ZeroTTS[torch]`. (Hoặc dùng `-ShareVenv` để junction tức thì 0.1s khi không đổi thư viện Python).
+    6. Cài độc lập `frontend/node_modules` (`npm ci`) và build `frontend/dist/` (nếu cần).
+    7. Tạo `.env` từ `.env.example` (nếu chưa có) và chạy `main.py check-env`.
 
 .EXAMPLE
+    # Tạo worktree mới cho nhánh feat/my-feature (tự đặt tại ..\long_tieng-my-feature), copy vendor/ & dùng uv hardlink
+    .\setup_worktree.ps1 -Branch feat/my-feature
+
+.EXAMPLE
+    # Tạo worktree mới cực nhanh (0.1s cho .venv bằng junction khi không đổi lib Python)
+    .\setup_worktree.ps1 -Branch feat/my-feature -ShareVenv
+
+.EXAMPLE
+    # Tạo worktree mới tại đường dẫn chỉ định từ nhánh feat/demucs-rs
+    .\setup_worktree.ps1 -Branch feat/my-feature -WorktreePath D:\long_tieng-my-feature -BaseRef feat/demucs-rs
+
+.EXAMPLE
+    # Setup trực tiếp trong worktree hiện tại
     .\setup_worktree.ps1
     .\setup_worktree.ps1 -CpuOnly
-    .\setup_worktree.ps1 -RebuildFrontend
-    .\setup_worktree.ps1 -SkipVenv -SkipFrontend
+    .\setup_worktree.ps1 -UseDemucsRsRelease
+    .\setup_worktree.ps1 -RebuildDemucsRs -RebuildFrontend
 #>
 
 [CmdletBinding()]
 param(
+    [string]$Branch = "",
+    [string]$WorktreePath = "",
+    [string]$BaseRef = "HEAD",
     [switch]$CpuOnly,
+    [switch]$FreshVendor,
+    [switch]$ShareVenv,
+    [string]$UvCacheDir = "",
     [switch]$SkipVenv,
     [switch]$SkipRustBuild,
+    [switch]$RebuildDemucsRs,
+    [switch]$UseDemucsRsRelease,
     [switch]$SkipFrontend,
     [switch]$RebuildFrontend
 )
 
 $ErrorActionPreference = "Stop"
-$RepoRoot = (Get-Location).Path
+$SourceRoot = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
+$RepoRoot = $SourceRoot
 
 function Write-Step([string]$Msg) {
     Write-Host "`n==> $Msg" -ForegroundColor Cyan
@@ -40,6 +70,59 @@ function Assert-Command([string]$Name, [string]$Hint) {
         throw "Không tìm thấy '$Name' trên PATH. $Hint"
     }
 }
+
+function Copy-VendorDir([string]$Src, [string]$Dst, [string[]]$ExcludeDirs = @("target")) {
+    New-Item -ItemType Directory -Path $Dst -Force | Out-Null
+    $roboArgs = @($Src, $Dst, "/E", "/MT:8", "/NFL", "/NDL", "/NJH", "/NJS", "/NC", "/NS", "/NP")
+    if ($ExcludeDirs.Count -gt 0) {
+        $roboArgs += "/XD"
+        $roboArgs += $ExcludeDirs
+    }
+    & robocopy @roboArgs | Out-Null
+    # Robocopy exit codes 0..7 indicate success; >= 8 indicates failure
+    if ($LASTEXITCODE -ge 8) {
+        throw "Robocopy thất bại (exit=$LASTEXITCODE): $Src -> $Dst"
+    }
+}
+
+# 0. (Tùy chọn) Tạo git worktree mới nếu người dùng truyền -Branch
+if (-not [string]::IsNullOrWhiteSpace($Branch)) {
+    Write-Step "0. Tạo git worktree mới cho nhánh '$Branch'"
+    Assert-Command "git" "Hãy cài Git for Windows: https://git-scm.com/download/win"
+
+    if ([string]::IsNullOrWhiteSpace($WorktreePath)) {
+        $slug = ($Branch -replace '^(feat|fix|chore|refactor|perf)/', '') -replace '[^a-zA-Z0-9._-]+', '-'
+        $slug = $slug.Trim('-')
+        if ([string]::IsNullOrWhiteSpace($slug)) { $slug = "worktree" }
+        $parentDir = Split-Path -Path $SourceRoot -Parent
+        $WorktreePath = Join-Path $parentDir "long_tieng-$slug"
+    }
+
+    if (Test-Path $WorktreePath) {
+        Write-Host "  [OK] Thư mục worktree đã tồn tại: $WorktreePath (sẽ chạy setup trực tiếp bên trong)." -ForegroundColor Yellow
+    } else {
+        Push-Location $SourceRoot
+        try {
+            & git show-ref --verify --quiet "refs/heads/$Branch"
+            $branchExists = ($LASTEXITCODE -eq 0)
+            if ($branchExists) {
+                Write-Host "  Nhánh '$Branch' đã tồn tại -> git worktree add `"$WorktreePath`" `"$Branch`"" -ForegroundColor Yellow
+                & git worktree add $WorktreePath $Branch
+            } else {
+                Write-Host "  Tạo nhánh mới '$Branch' từ '$BaseRef' -> git worktree add -b `"$Branch`" `"$WorktreePath`" `"$BaseRef`"" -ForegroundColor Yellow
+                & git worktree add -b $Branch $WorktreePath $BaseRef
+            }
+            if ($LASTEXITCODE -ne 0) { throw "Tạo git worktree thất bại" }
+        } finally {
+            Pop-Location
+        }
+        Write-Host "  [OK] Đã tạo worktree mới tại: $WorktreePath" -ForegroundColor Green
+    }
+
+    $RepoRoot = (Resolve-Path $WorktreePath).Path
+}
+
+Write-Host "Target Worktree: $RepoRoot" -ForegroundColor DarkGray
 
 # 1. Kiểm tra công cụ hệ thống
 Write-Step "1. Kiểm tra công cụ hệ thống"
@@ -53,38 +136,79 @@ if (-not (Get-Command "ffmpeg" -ErrorAction SilentlyContinue)) {
     Write-Host "  [OK] ffmpeg sẵn sàng." -ForegroundColor Green
 }
 
-# 2. Clone vendor/ độc lập (ZeroTTS + TinyASR)
-Write-Step "2. Thiết lập thư mục vendor/ độc lập (ZeroTTS + TinyASR)"
+# 2. Thiết lập thư mục vendor/ độc lập (ZeroTTS + TinyASR + Demucs-RS)
+Write-Step "2. Thiết lập thư mục vendor/ độc lập (ZeroTTS + TinyASR + Demucs-RS)"
 $vendorDir = Join-Path $RepoRoot "vendor"
 if (-not (Test-Path $vendorDir)) {
     New-Item -ItemType Directory -Path $vendorDir -Force | Out-Null
 }
 
+$canCopyFromSource = ($SourceRoot -ne $RepoRoot) -and (-not $FreshVendor)
+
+# 2a. ZeroTTS
 $zeroTtsDir = Join-Path $vendorDir "ZeroTTS"
+$srcZeroTts = Join-Path $SourceRoot "vendor\ZeroTTS"
 if (-not (Test-Path $zeroTtsDir)) {
-    Write-Host "  Cloning zeroweight-ai/ZeroTTS -> vendor/ZeroTTS ..." -ForegroundColor Yellow
-    git clone --depth 1 https://github.com/zeroweight-ai/ZeroTTS.git $zeroTtsDir
-    if ($LASTEXITCODE -ne 0) { throw "Clone ZeroTTS thất bại" }
+    if ($canCopyFromSource -and (Test-Path $srcZeroTts)) {
+        Write-Host "  Copying vendor/ZeroTTS từ worktree nguồn..." -ForegroundColor Yellow
+        Copy-VendorDir $srcZeroTts $zeroTtsDir
+        Write-Host "  [OK] Đã copy độc lập vendor/ZeroTTS." -ForegroundColor Green
+    } else {
+        Write-Host "  Cloning zeroweight-ai/ZeroTTS -> vendor/ZeroTTS ..." -ForegroundColor Yellow
+        git clone --depth 1 https://github.com/zeroweight-ai/ZeroTTS.git $zeroTtsDir
+        if ($LASTEXITCODE -ne 0) { throw "Clone ZeroTTS thất bại" }
+    }
 } else {
     Write-Host "  [OK] vendor/ZeroTTS đã tồn tại." -ForegroundColor Green
 }
 
+# 2b. TinyASR + cached models
 $tinyAsrDir = Join-Path $vendorDir "tinyasr"
+$srcTinyAsr = Join-Path $SourceRoot "vendor\tinyasr"
 if (-not (Test-Path $tinyAsrDir)) {
-    Write-Host "  Cloning dkaraush/tinyasr -> vendor/tinyasr ..." -ForegroundColor Yellow
-    git clone --depth 1 https://github.com/dkaraush/tinyasr.git $tinyAsrDir
-    if ($LASTEXITCODE -ne 0) { throw "Clone tinyasr thất bại" }
+    if ($canCopyFromSource -and (Test-Path $srcTinyAsr)) {
+        Write-Host "  Copying vendor/tinyasr từ worktree nguồn (nhanh hơn clone 1.3 GB)..." -ForegroundColor Yellow
+        Copy-VendorDir $srcTinyAsr $tinyAsrDir
+        Write-Host "  [OK] Đã copy độc lập vendor/tinyasr." -ForegroundColor Green
+    } else {
+        Write-Host "  Cloning dkaraush/tinyasr -> vendor/tinyasr ..." -ForegroundColor Yellow
+        git clone --depth 1 https://github.com/dkaraush/tinyasr.git $tinyAsrDir
+        if ($LASTEXITCODE -ne 0) { throw "Clone tinyasr thất bại" }
+    }
 } else {
     Write-Host "  [OK] vendor/tinyasr đã tồn tại." -ForegroundColor Green
 }
 
+$srcTinyModels = Join-Path $SourceRoot "vendor\tinyasr_models"
+$dstTinyModels = Join-Path $vendorDir "tinyasr_models"
+if ($canCopyFromSource -and (Test-Path $srcTinyModels) -and (-not (Test-Path $dstTinyModels))) {
+    Write-Host "  Copying vendor/tinyasr_models từ worktree nguồn..." -ForegroundColor Yellow
+    Copy-VendorDir $srcTinyModels $dstTinyModels
+    Write-Host "  [OK] Đã copy độc lập vendor/tinyasr_models." -ForegroundColor Green
+}
+
+# 2c. Demucs-RS source (loại trừ target/ ~1.2 GB) & binary demucs.exe (--mcp daemon)
+$demucsRepoDir = Join-Path $vendorDir "demucs-rs"
+$srcDemucsRepo = Join-Path $SourceRoot "vendor\demucs-rs"
+if ($canCopyFromSource -and (Test-Path $srcDemucsRepo) -and (-not (Test-Path $demucsRepoDir))) {
+    Write-Host "  Copying vendor/demucs-rs (source only, loại trừ target/)..." -ForegroundColor Yellow
+    Copy-VendorDir $srcDemucsRepo $demucsRepoDir @("target")
+    Write-Host "  [OK] Đã copy độc lập source vendor/demucs-rs." -ForegroundColor Green
+}
+
 $demucsRsDir = Join-Path $vendorDir "demucs_rs"
 $demucsRsExe = Join-Path $demucsRsDir "demucs.exe"
-if (-not (Test-Path $demucsRsExe)) {
+$srcDemucsRsExe = Join-Path $SourceRoot "vendor\demucs_rs\demucs.exe"
+
+if ($RebuildDemucsRs -or (-not (Test-Path $demucsRsExe))) {
     New-Item -ItemType Directory -Path $demucsRsDir -Force | Out-Null
-    $demucsRepoDir = Join-Path $vendorDir "demucs-rs"
-    if ((-not $SkipRustBuild) -and (Get-Command "cargo" -ErrorAction SilentlyContinue)) {
-        Write-Host "  Cloning & building nikhilunni/demucs-rs (main, với --mcp daemon) -> vendor/demucs_rs/demucs.exe ..." -ForegroundColor Yellow
+
+    if ((-not $RebuildDemucsRs) -and (-not $UseDemucsRsRelease) -and $canCopyFromSource -and (Test-Path $srcDemucsRsExe)) {
+        Write-Host "  Copying vendor/demucs_rs/demucs.exe từ worktree nguồn (tránh build lại ~14p)..." -ForegroundColor Yellow
+        Copy-Item -Path $srcDemucsRsExe -Destination $demucsRsExe -Force
+        Write-Host "  [OK] Đã copy độc lập $demucsRsExe" -ForegroundColor Green
+    } elseif ((-not $UseDemucsRsRelease) -and (-not $SkipRustBuild) -and (Get-Command "cargo" -ErrorAction SilentlyContinue)) {
+        Write-Host "  Cloning & building nikhilunni/demucs-rs (main, có --mcp daemon) -> vendor/demucs_rs/demucs.exe ..." -ForegroundColor Yellow
         if (-not (Test-Path $demucsRepoDir)) {
             git clone --depth 1 https://github.com/nikhilunni/demucs-rs.git $demucsRepoDir
             if ($LASTEXITCODE -ne 0) { throw "Clone demucs-rs thất bại" }
@@ -94,7 +218,7 @@ if (-not (Test-Path $demucsRsExe)) {
         Copy-Item -Path (Join-Path $demucsRepoDir "target\release\demucs.exe") -Destination $demucsRsExe -Force
         Write-Host "  [OK] Đã build $demucsRsExe (hỗ trợ --mcp daemon)" -ForegroundColor Green
     } else {
-        Write-Host "  Downloading nikhilunni/demucs-rs (v0.3.4) -> vendor/demucs_rs/demucs.exe ..." -ForegroundColor Yellow
+        Write-Host "  Downloading nikhilunni/demucs-rs (v0.3.4 one-shot) -> vendor/demucs_rs/demucs.exe ..." -ForegroundColor Yellow
         $zipPath = Join-Path $demucsRsDir "demucs-win.zip"
         $extractDir = Join-Path $demucsRsDir "_extract"
         Invoke-WebRequest -Uri "https://github.com/nikhilunni/demucs-rs/releases/download/v0.3.4/demucs-x86_64-pc-windows-msvc.zip" -OutFile $zipPath
@@ -122,45 +246,107 @@ if (-not $SkipRustBuild) {
     $cliExe = Join-Path $RepoRoot "tools\tinyasr_cli\target\release\tinyasr_cli.exe"
 
     # tinyasr_cli không dùng crate ngoài (chỉ trỏ vào ../../vendor/tinyasr), build --locked & SIMD native
-    $env:RUSTFLAGS = "-C target-cpu=native"
-    & cargo build --release --locked --manifest-path $cliManifest
-    if ($LASTEXITCODE -ne 0) { throw "Build tools/tinyasr_cli thất bại" }
+    $oldRustFlags = $env:RUSTFLAGS
+    try {
+        $env:RUSTFLAGS = "-C target-cpu=native"
+        & cargo build --release --locked --manifest-path $cliManifest
+        if ($LASTEXITCODE -ne 0) { throw "Build tools/tinyasr_cli thất bại" }
+    } finally {
+        if ($null -eq $oldRustFlags) {
+            Remove-Item Env:RUSTFLAGS -ErrorAction SilentlyContinue
+        } else {
+            $env:RUSTFLAGS = $oldRustFlags
+        }
+    }
 
     $cliVer = (& $cliExe --version)
     if ($LASTEXITCODE -ne 0) { throw "Kiểm tra $cliExe --version thất bại" }
     Write-Host "  [OK] $cliVer -> $cliExe" -ForegroundColor Green
 }
 
-# 4. Tạo .venv độc lập & cài thư viện Python + ZeroTTS GPU
+# 4. Tạo .venv độc lập (ưu tiên uv + NTFS hardlink cache cùng ổ; hỗ trợ -ShareVenv junction 0.1s; fallback pip)
 if (-not $SkipVenv) {
     Write-Step "4. Thiết lập môi trường ảo Python (.venv)"
-    $venvPy = Join-Path $RepoRoot ".venv\Scripts\python.exe"
-    if (-not (Test-Path $venvPy)) {
-        & python -m venv (Join-Path $RepoRoot ".venv")
-        if ($LASTEXITCODE -ne 0) { throw "Tạo .venv thất bại" }
-    }
+    $venvDir = Join-Path $RepoRoot ".venv"
+    $venvPy = Join-Path $venvDir "Scripts\python.exe"
+    $srcVenvDir = Join-Path $SourceRoot ".venv"
 
-    & $venvPy -m pip install --upgrade pip
-    if ($LASTEXITCODE -ne 0) { throw "Nâng cấp pip thất bại" }
+    if ($ShareVenv -and ($SourceRoot -ne $RepoRoot) -and (Test-Path $srcVenvDir) -and (-not (Test-Path $venvDir))) {
+        Write-Host "  Tạo NTFS Junction .venv -> $srcVenvDir (0.1s, 0 MB)..." -ForegroundColor Yellow
+        New-Item -ItemType Junction -Path $venvDir -Target $srcVenvDir | Out-Null
+        Write-Host "  [OK] Đã liên kết .venv (dùng chung với worktree nguồn)." -ForegroundColor Green
+    } elseif (Get-Command "uv" -ErrorAction SilentlyContinue) {
+        $driveRoot = [System.IO.Path]::GetPathRoot($RepoRoot)
+        $resolvedUvCache = if ([string]::IsNullOrWhiteSpace($UvCacheDir)) {
+            Join-Path $driveRoot ".uv-cache"
+        } else {
+            $UvCacheDir
+        }
+        Write-Host "  Dùng uv + NTFS hardlink cache cùng ổ ($resolvedUvCache) -> .venv độc lập siêu tốc..." -ForegroundColor Green
 
-    if (-not $CpuOnly) {
-        Write-Host "  Cài PyTorch 2.6.0+cu124 (hỗ trợ GTX 1050 Ti sm_61 & GPU NVIDIA mới hơn)..." -ForegroundColor Yellow
-        & $venvPy -m pip install torch==2.6.0+cu124 torchaudio==2.6.0+cu124 torchvision==0.21.0+cu124 sympy==1.13.1 --index-url https://download.pytorch.org/whl/cu124
-        if ($LASTEXITCODE -ne 0) { throw "Cài PyTorch CUDA thất bại" }
-    }
+        $oldUvCache = $env:UV_CACHE_DIR
+        $oldUvLink = $env:UV_LINK_MODE
+        try {
+            $env:UV_CACHE_DIR = $resolvedUvCache
+            $env:UV_LINK_MODE = "hardlink"
 
-    Write-Host "  Cài requirements.txt..." -ForegroundColor Yellow
-    & $venvPy -m pip install -r (Join-Path $RepoRoot "requirements.txt")
-    if ($LASTEXITCODE -ne 0) { throw "Cài requirements.txt thất bại" }
+            if (-not (Test-Path $venvPy)) {
+                & uv venv $venvDir --python 3.12 --seed
+                if ($LASTEXITCODE -ne 0) { throw "uv venv thất bại" }
+            }
 
-    Write-Host "  Cài editable vendor/ZeroTTS[torch]..." -ForegroundColor Yellow
-    & $venvPy -m pip install -e (Join-Path $RepoRoot "vendor\ZeroTTS[torch]")
-    if ($LASTEXITCODE -ne 0) { throw "Cài vendor/ZeroTTS[torch] thất bại" }
+            if (-not $CpuOnly) {
+                Write-Host "  [uv] Cài PyTorch 2.6.0+cu124 (GTX 1050 Ti sm_61 & GPU NVIDIA)..." -ForegroundColor Yellow
+                & uv pip install --python $venvPy torch==2.6.0+cu124 torchaudio==2.6.0+cu124 torchvision==0.21.0+cu124 sympy==1.13.1 --index-url https://download.pytorch.org/whl/cu124
+                if ($LASTEXITCODE -ne 0) { throw "uv cài PyTorch CUDA thất bại" }
+            }
 
-    if (-not $CpuOnly) {
-        # Bảo vệ đúng torch==2.6.0+cu124 nếu whisperx/zerotts ghi đè bản CPU
-        & $venvPy -m pip install torch==2.6.0+cu124 torchaudio==2.6.0+cu124 torchvision==0.21.0+cu124 sympy==1.13.1 --index-url https://download.pytorch.org/whl/cu124 --force-reinstall --no-deps
-        if ($LASTEXITCODE -ne 0) { throw "Ghim lại PyTorch CUDA 12.4 thất bại" }
+            Write-Host "  [uv] Cài requirements.txt..." -ForegroundColor Yellow
+            & uv pip install --python $venvPy -r (Join-Path $RepoRoot "requirements.txt")
+            if ($LASTEXITCODE -ne 0) { throw "uv cài requirements.txt thất bại" }
+
+            Write-Host "  [uv] Cài editable vendor/ZeroTTS[torch]..." -ForegroundColor Yellow
+            & uv pip install --python $venvPy -e (Join-Path $RepoRoot "vendor\ZeroTTS[torch]")
+            if ($LASTEXITCODE -ne 0) { throw "uv cài vendor/ZeroTTS[torch] thất bại" }
+
+            if (-not $CpuOnly) {
+                # Bảo vệ đúng torch==2.6.0+cu124 nếu whisperx/zerotts ghi đè bản CPU
+                & uv pip install --python $venvPy torch==2.6.0+cu124 torchaudio==2.6.0+cu124 torchvision==0.21.0+cu124 sympy==1.13.1 --index-url https://download.pytorch.org/whl/cu124 --reinstall --no-deps
+                if ($LASTEXITCODE -ne 0) { throw "uv ghim lại PyTorch CUDA 12.4 thất bại" }
+            }
+        } finally {
+            if ($null -eq $oldUvCache) { Remove-Item Env:UV_CACHE_DIR -ErrorAction SilentlyContinue } else { $env:UV_CACHE_DIR = $oldUvCache }
+            if ($null -eq $oldUvLink) { Remove-Item Env:UV_LINK_MODE -ErrorAction SilentlyContinue } else { $env:UV_LINK_MODE = $oldUvLink }
+        }
+    } else {
+        Write-Host "  Không tìm thấy 'uv' trên PATH -> fallback dùng python -m venv & pip..." -ForegroundColor DarkYellow
+        if (-not (Test-Path $venvPy)) {
+            & python -m venv $venvDir
+            if ($LASTEXITCODE -ne 0) { throw "Tạo .venv thất bại" }
+        }
+
+        & $venvPy -m pip install --upgrade pip
+        if ($LASTEXITCODE -ne 0) { throw "Nâng cấp pip thất bại" }
+
+        if (-not $CpuOnly) {
+            Write-Host "  Cài PyTorch 2.6.0+cu124 (hỗ trợ GTX 1050 Ti sm_61 & GPU NVIDIA mới hơn)..." -ForegroundColor Yellow
+            & $venvPy -m pip install torch==2.6.0+cu124 torchaudio==2.6.0+cu124 torchvision==0.21.0+cu124 sympy==1.13.1 --index-url https://download.pytorch.org/whl/cu124
+            if ($LASTEXITCODE -ne 0) { throw "Cài PyTorch CUDA thất bại" }
+        }
+
+        Write-Host "  Cài requirements.txt..." -ForegroundColor Yellow
+        & $venvPy -m pip install -r (Join-Path $RepoRoot "requirements.txt")
+        if ($LASTEXITCODE -ne 0) { throw "Cài requirements.txt thất bại" }
+
+        Write-Host "  Cài editable vendor/ZeroTTS[torch]..." -ForegroundColor Yellow
+        & $venvPy -m pip install -e (Join-Path $RepoRoot "vendor\ZeroTTS[torch]")
+        if ($LASTEXITCODE -ne 0) { throw "Cài vendor/ZeroTTS[torch] thất bại" }
+
+        if (-not $CpuOnly) {
+            # Bảo vệ đúng torch==2.6.0+cu124 nếu whisperx/zerotts ghi đè bản CPU
+            & $venvPy -m pip install torch==2.6.0+cu124 torchaudio==2.6.0+cu124 torchvision==0.21.0+cu124 sympy==1.13.1 --index-url https://download.pytorch.org/whl/cu124 --force-reinstall --no-deps
+            if ($LASTEXITCODE -ne 0) { throw "Ghim lại PyTorch CUDA 12.4 thất bại" }
+        }
     }
 }
 
@@ -217,4 +403,4 @@ if (Test-Path $venvPy) {
     if ($LASTEXITCODE -ne 0) { throw "main.py check-env báo lỗi" }
 }
 
-Write-Host "`nHoàn tất setup toàn bộ môi trường Auto-ViDub!" -ForegroundColor Green
+Write-Host "`nHoàn tất setup toàn bộ môi trường Auto-ViDub tại: $RepoRoot" -ForegroundColor Green

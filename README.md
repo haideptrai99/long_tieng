@@ -35,9 +35,16 @@ Hệ thống tự động hóa hoàn toàn quy trình **lồng tiếng Việt ch
 
 ## Cài đặt Nhanh (Windows PowerShell)
 
-**Cách nhanh nhất (1 lệnh tự động từ A → Z — clone `vendor/`, build Rust `tinyasr_cli`, cài `.venv` CUDA 12.4 & `frontend/`):**
+**Cách nhanh nhất (1 lệnh tự động từ A → Z — hỗ trợ tạo git worktree mới, copy độc lập `vendor/`, dùng `uv` hardlink cache `D:\.uv-cache` siêu tốc cho `.venv`, build `tinyasr_cli` & `frontend/`):**
 ```powershell
+# Setup trong worktree hiện tại
 .\setup_worktree.ps1
+
+# Hoặc tạo git worktree mới (tự copy vendor/ loại trừ target/ & tạo .venv độc lập bằng uv hardlink)
+.\setup_worktree.ps1 -Branch feat/my-feature
+
+# Tạo worktree mới cực nhanh (dùng junction .venv 0.1s khi không đổi thư viện Python)
+.\setup_worktree.ps1 -Branch feat/my-feature -ShareVenv
 ```
 
 **Hoặc cài thủ công từng bước:**

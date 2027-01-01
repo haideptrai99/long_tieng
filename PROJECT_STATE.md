@@ -90,6 +90,9 @@ $env:RUSTFLAGS="-C target-cpu=native"; cargo build --release --manifest-path too
 # Cập nhật ZeroTTS mới nhất từ GitHub
 git -C vendor\ZeroTTS pull
 
+# Tạo git worktree mới & setup tự động (copy độc lập vendor/, tạo .venv bằng uv hardlink D:\.uv-cache)
+.\setup_worktree.ps1 -Branch feat/my-feature
+
 # Kiểm tra môi trường CLI
 .\.venv\Scripts\python.exe main.py check-env
 ```
