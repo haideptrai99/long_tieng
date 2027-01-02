@@ -34,9 +34,13 @@
 
 .EXAMPLE
     # Setup trực tiếp trong worktree hiện tại
+    # Cài đặt đầy đủ mặc định (PyTorch CUDA 12.4, vendor/, Rust CLI, Frontend)
     .\setup_worktree.ps1
+    # Cài đặt chỉ dùng CPU (bỏ qua PyTorch CUDA 12.4, dùng cho máy không có GPU NVIDIA)
     .\setup_worktree.ps1 -CpuOnly
+    # Tải nhanh binary release demucs-rs v0.3.4 (one-shot) thay vì build từ mã nguồn (--mcp daemon)
     .\setup_worktree.ps1 -UseDemucsRsRelease
+    # Ép build lại cả vendor/demucs_rs/demucs.exe từ mã nguồn và giao diện frontend/dist/
     .\setup_worktree.ps1 -RebuildDemucsRs -RebuildFrontend
 #>
 

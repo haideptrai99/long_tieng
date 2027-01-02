@@ -120,6 +120,8 @@ Trình duyệt sẽ tự mở tại **`http://127.0.0.1:8001`** (cổng mặc đ
 ---
 
 ## Tài liệu Chi tiết
+- Hướng dẫn thiết lập worktree & môi trường (`setup_worktree.ps1`): [SETUP_WORKTREE.md](SETUP_WORKTREE.md)
+- Hướng dẫn cấu hình môi trường (`.env` & `.env.example`): [ENV_CONFIG.md](ENV_CONFIG.md)
 - Đặc tả kỹ thuật v3.3: [PRD_Auto_ViDub_Pipeline.md](PRD_Auto_ViDub_Pipeline.md)
 - Đặc tả Web Studio v1.3: [PRD_Auto_ViDub_Web_Studio.md](PRD_Auto_ViDub_Web_Studio.md)
 - Trạng thái & kết quả kiểm thử thực tế: [PROJECT_STATE.md](PROJECT_STATE.md)
